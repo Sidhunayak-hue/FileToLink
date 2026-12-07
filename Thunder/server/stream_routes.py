@@ -4,11 +4,6 @@ import gzip
 import re
 import secrets
 import time
-import hmac
-
-from Thunder.utils.canonical_files import get_or_create_canonical_file
-from Thunder.utils.bot_utils import gen_canonical_links
-from Thunder.utils.file_properties import get_media
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import aclosing
 from pathlib import Path
@@ -33,6 +28,86 @@ from Thunder.utils.time_format import get_readable_time
 from Thunder.vars import Var
 
 routes = web.RouteTableDef()
+@routes.post("/api/v1/stream-link")
+async def integration_stream_link(request: web.Request):
+    # Check API key
+    api_key = Var.INTEGRATION_API_KEY
+
+    if not api_key:
+        raise web.HTTPServiceUnavailable(
+            text="Integration API is not configured"
+        )
+
+    supplied_key = request.headers.get("X-API-Key", "")
+
+    if not hmac.compare_digest(supplied_key, api_key):
+        raise web.HTTPUnauthorized(text="Invalid API key")
+
+    # Read request
+    try:
+        data = await request.json()
+        source_chat_id = int(data["source_chat_id"])
+        source_message_id = int(data["source_message_id"])
+    except (ValueError, TypeError, KeyError):
+        raise web.HTTPBadRequest(
+            text="source_chat_id and source_message_id are required"
+        )
+
+    # Fetch original message using Thunder's Telegram bot
+    try:
+        source_message = await StreamBot.get_messages(
+            source_chat_id,
+            source_message_id
+        )
+
+        if (
+            not source_message
+            or getattr(source_message, "empty", False)
+            or not get_media(source_message)
+        ):
+            raise web.HTTPNotFound(text="Media message not found")
+
+        # Copy into Thunder's BIN_CHANNEL only if not already stored
+        async def copy_to_bin(message):
+            return await message.copy(chat_id=Var.BIN_CHANNEL)
+
+        record, stored_message, reused = await get_or_create_canonical_file(
+            source_message,
+            copy_to_bin
+        )
+
+        if not record:
+            raise web.HTTPInternalServerError(
+                text="Could not create streaming file"
+            )
+
+        # Generate the existing canonical browser-player URL
+        links = await gen_canonical_links(
+            file_name=record["file_name"],
+            file_size=record["file_size"],
+            public_hash=record["public_hash"],
+            shortener=False
+        )
+
+        return web.json_response({
+            "success": True,
+            "stream_link": links["stream_link"],
+            "file_name": links["media_name"],
+            "file_size": links["media_size"],
+            "reused": reused
+        })
+
+    except web.HTTPException:
+        raise
+
+    except Exception as e:
+        logger.error(
+            f"Integration stream-link error: {e}",
+            exc_info=True
+        )
+        raise web.HTTPInternalServerError(
+            text="Unable to generate streaming link"
+        )
 
 SECURE_HASH_LENGTH = 6
 MAX_CONCURRENT_PER_CLIENT = 8
