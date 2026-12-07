@@ -1,5 +1,5 @@
 """HTTP downloads, Range streaming, and player pages."""
-
+from Thunder.utils.bot_utils import gen_canonical_links
 import gzip
 import re
 import secrets
