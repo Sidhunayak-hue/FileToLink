@@ -4,6 +4,11 @@ import gzip
 import re
 import secrets
 import time
+import hmac
+
+from Thunder.utils.canonical_files import get_or_create_canonical_file
+from Thunder.utils.bot_utils import gen_canonical_links
+from Thunder.utils.file_properties import get_media
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import aclosing
 from pathlib import Path
