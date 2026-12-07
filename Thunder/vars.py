@@ -1,5 +1,6 @@
 """Environment configuration, validated at import."""
 
+import os
 
 from Thunder.utils.config_values import (
     CORRECTIONS,
