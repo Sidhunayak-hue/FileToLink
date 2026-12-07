@@ -29,7 +29,7 @@ class Var:
     API_ID: int = int_env("API_ID", 0, required=True, minimum=1)
     API_HASH: str = str_env("API_HASH")
     BOT_TOKEN: str = str_token_env("BOT_TOKEN")
-
+    INTEGRATION_API_KEY: str = os.getenv("INTEGRATION_API_KEY", "")
     if not API_HASH:
         PROBLEMS.append("API_HASH is not set")
     if not BOT_TOKEN:
