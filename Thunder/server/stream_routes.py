@@ -21,6 +21,7 @@ from Thunder.utils.bot_utils import quote_media_name
 from Thunder.utils.canonical_files import (
     PUBLIC_HASH_LENGTH,
     get_file_by_hash,
+    get_or_create_canonical_file,
 )
 from Thunder.utils.custom_dl import CHUNK_SIZE, ByteStreamer
 from Thunder.utils.flood_wait import FloodBudget
