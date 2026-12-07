@@ -1,10 +1,11 @@
 """HTTP downloads, Range streaming, and player pages."""
 
 import gzip
-import hmac
 import re
 import secrets
 import time
+import hmac
+from Thunder.utils.file_properties import get_media
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import aclosing
 from pathlib import Path
