@@ -1,6 +1,7 @@
 """HTTP downloads, Range streaming, and player pages."""
 
 import gzip
+import hmac
 import re
 import secrets
 import time
