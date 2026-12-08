@@ -21,8 +21,8 @@ concurrency:
 
 jobs:
   test:
-    # Runs on the upstream repository, not in every fork.
-    if: github.repository == 'fyaz05/FileToLink'
+    # Run upstream pushes/schedules and fork PRs; PR runs receive no publishing secrets.
+    if: github.repository == 'fyaz05/FileToLink' || github.event_name == 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -50,8 +50,8 @@ jobs:
         run: python -m ruff check .
 
   typecheck:
-    # Runs on the upstream repository, not in every fork.
-    if: github.repository == 'fyaz05/FileToLink'
+    # Run upstream pushes/schedules and fork PRs; PR runs receive no publishing secrets.
+    if: github.repository == 'fyaz05/FileToLink' || github.event_name == 'pull_request'
     # Linux only: uvloop is excluded on Windows (and wzgram/warpcrypto may lack wheels), causing import-not-found.
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -70,7 +70,7 @@ jobs:
   build:
     # Waiting for the tests and the type check is what stops a red main from publishing.
     needs: [test, typecheck]
-    if: github.repository == 'fyaz05/FileToLink'
+    if: github.repository == 'fyaz05/FileToLink' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
