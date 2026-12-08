@@ -89,12 +89,23 @@
   themeToggle?.addEventListener("click", toggleTheme);
 
   // ── Playback failures ────────────────────────────────────────────────────
-  // fallback="native" keeps a working surface, so this is a notice.
+  // Keep the native fallback, but guide visitors to a full-featured player
+  // when this browser cannot reliably render the file or its tracks.
+  const guideToExternalPlayer = (message, kind = "default") => {
+    showToast(message, kind);
+    setDrawerOpen(true);
+  };
+
   player?.addEventListener("nativefallback", () => {
-    showToast("This browser handles the file natively; some tracks may be unavailable.");
+    guideToExternalPlayer(
+      "Browser playback may be limited for this file. Choose VLC or another app in Open In.",
+    );
   });
   player?.addEventListener("error", () => {
-    showToast("Playback failed. Try an external player below.", "error");
+    guideToExternalPlayer(
+      "Playback failed in this browser. Choose VLC or another app in Open In.",
+      "error",
+    );
   });
 
   // ── Track buttons ────────────────────────────────────────────────────────
