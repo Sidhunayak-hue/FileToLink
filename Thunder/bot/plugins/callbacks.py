@@ -64,11 +64,11 @@ async def help_callback(client: Client, callback_query: CallbackQuery):
         message = _message(callback_query)
         await with_flood_retry(lambda: callback_query.answer())
         help_text = MSG_HELP.format(max_files=Var.MAX_BATCH_FILES)
-        buttons = [[InlineKeyboardButton(MSG_BUTTON_ABOUT, callback_data="about_command")]]
+        buttons = [[InlineKeyboardButton(MSG_BUTTON_ABOUT, callback_data="about_command", style="primary")]]
         force_button = await get_force_channel_button(client)
         if force_button:
             buttons.append(force_button)
-        buttons.append([InlineKeyboardButton(MSG_BUTTON_CLOSE, callback_data="close_panel")])
+        buttons.append([InlineKeyboardButton(MSG_BUTTON_CLOSE, callback_data="close_panel", style="danger")])
         markup = InlineKeyboardMarkup(buttons)
 
         if message.photo:
@@ -101,7 +101,7 @@ async def about_callback(client: Client, callback_query: CallbackQuery):
         message = _message(callback_query)
         await with_flood_retry(lambda: callback_query.answer())
         buttons = [
-            [InlineKeyboardButton(MSG_BUTTON_GET_HELP, callback_data="help_command")],
+            [InlineKeyboardButton(MSG_BUTTON_GET_HELP, callback_data="help_command", style="success")],
             [InlineKeyboardButton(MSG_BUTTON_CLOSE, callback_data="close_panel")]
         ]
         if message.photo:
