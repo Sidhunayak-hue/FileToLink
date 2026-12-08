@@ -1,4 +1,4 @@
-"""Inline keyboard handlers: help, about, broadcast cancel and panel close.
+""""Inline keyboard handlers: help, about, broadcast cancel and panel close.
 
 Callback data is the only trusted input here, since the message it arrives on
 was sent by the bot.
@@ -63,20 +63,30 @@ async def help_callback(client: Client, callback_query: CallbackQuery):
     try:
         message = _message(callback_query)
         await with_flood_retry(lambda: callback_query.answer())
+        help_text = MSG_HELP.format(max_files=Var.MAX_BATCH_FILES)
         buttons = [[InlineKeyboardButton(MSG_BUTTON_ABOUT, callback_data="about_command")]]
         force_button = await get_force_channel_button(client)
         if force_button:
             buttons.append(force_button)
         buttons.append([InlineKeyboardButton(MSG_BUTTON_CLOSE, callback_data="close_panel")])
+        markup = InlineKeyboardMarkup(buttons)
+
         if message.photo:
-            await with_flood_retry(lambda: message.edit_caption(
-                caption=MSG_HELP.format(max_files=Var.MAX_BATCH_FILES),
-                reply_markup=InlineKeyboardMarkup(buttons)
+            # Telegram photo captions are limited to 1,024 characters, while
+            # the full help guide is longer. Send it as a regular text message.
+            await with_flood_retry(lambda: message.reply_text(
+                text=help_text,
+                reply_markup=markup,
+                disable_web_page_preview=True
             ))
+            try:
+                await with_flood_retry(lambda: message.delete())
+            except Exception as e:
+                logger.debug(f"Could not remove the welcome photo after opening help: {e}")
         else:
             await with_flood_retry(lambda: message.edit_text(
-                text=MSG_HELP.format(max_files=Var.MAX_BATCH_FILES),
-                reply_markup=InlineKeyboardMarkup(buttons),
+                text=help_text,
+                reply_markup=markup,
                 disable_web_page_preview=True
             ))
     except MessageNotModified:
