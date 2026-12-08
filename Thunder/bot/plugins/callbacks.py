@@ -60,7 +60,7 @@ async def get_force_channel_button(client: Client):
     return None
 
 
-@StreamBot.on_callback_query(filters.regex(r"^force_join_retry:\\d+$"))
+@StreamBot.on_callback_query(filters.regex(r"^force_join_retry:\d+$"))
 async def force_join_retry_callback(client: Client, callback_query: CallbackQuery):
     """Recheck membership and process the original PM media after the user joins."""
     try:
