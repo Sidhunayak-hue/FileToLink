@@ -128,10 +128,10 @@ MSG_LOG_FILE_MISSING = "⚠️ **Log File Missing:** Could not find the log file
 
 MSG_BUTTON_STREAM_NOW = "🖥️ Stream"
 MSG_BUTTON_DOWNLOAD = "🚀 Download"
-MSG_BUTTON_GET_HELP = "📖 Get Help"
+MSG_BUTTON_GET_HELP = "🔴 Get Help"
 MSG_BUTTON_CANCEL_BROADCAST = "🛑 Cancel Broadcast"
 MSG_BUTTON_VIEW_PROFILE = "👤 View User Profile"
-MSG_BUTTON_ABOUT = "ℹ️ About Bot"
+MSG_BUTTON_ABOUT = "🟢 About Bot"
 MSG_BUTTON_JOIN_CHANNEL = "📢 Join {channel_title}"
 MSG_BUTTON_GITHUB = "🛠️ GitHub"
 MSG_BUTTON_START_CHAT = "📩 Start Chat"
