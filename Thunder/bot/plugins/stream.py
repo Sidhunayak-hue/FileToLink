@@ -72,12 +72,17 @@ def get_link_buttons(links):
         InlineKeyboardButton(MSG_BUTTON_DOWNLOAD, url=links['online_link'])
     ]])
 
-async def validate_request_common(client: Client, message: Message) -> bool | None:
+async def validate_request_common(
+    client: Client,
+    message: Message,
+    *,
+    check_force_channel: bool = False
+) -> bool | None:
     if not await check_banned(client, message):
         return None
-    if not await require_token(client, message):
+    if check_force_channel and not await force_channel_check(client, message):
         return None
-    if not await force_channel_check(client, message):
+    if not await require_token(client, message):
         return None
     return await get_shortener_status(client, message)
 
@@ -253,10 +258,16 @@ async def link_handler(bot: Client, msg: Message, **kwargs):
 )
 async def private_receive_handler(bot: Client, msg: Message, **kwargs):
     async def _actual_private_receive_handler(client: Client, message: Message, **handler_kwargs):
-        shortener_val = await validate_request_common(client, message)
-        if shortener_val is None:
-            return
         if not message.from_user:
+            return
+
+        # Force-subscription is required specifically before private media
+        # is processed into streaming/download links. Group /link handling
+        # and other bot commands keep their existing access flow.
+        shortener_val = await validate_request_common(
+            client, message, check_force_channel=True
+        )
+        if shortener_val is None:
             return
 
         notification_msg = handler_kwargs.get('notification_msg')
