@@ -24,7 +24,7 @@ from Thunder.utils.canonical_files import (
     get_or_create_canonical_file,
 )
 from Thunder.utils.custom_dl import CHUNK_SIZE, ByteStreamer
-from Thunder.utils.chunk_cache import get_cached_chunk
+from Thunder.utils.chunk_cache import get_cached_chunk, get_chunk_cache_stats
 from Thunder.utils.flood_wait import FloodBudget
 from Thunder.utils.logger import logger
 from Thunder.utils.render_template import render_media_page, render_page
@@ -491,7 +491,8 @@ async def status_endpoint(request):
         "resources": {
             "total_workload": total_load,
             "workload_distribution": workload_distribution
-        }
+        },
+        "stream_cache": get_chunk_cache_stats()
     }
     if configuration is not None:
         payload["configuration"] = configuration
