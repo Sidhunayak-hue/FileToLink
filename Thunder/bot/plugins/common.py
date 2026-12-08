@@ -101,15 +101,17 @@ async def start_command(bot: Client, msg: Message):
 
     btns = [
         [InlineKeyboardButton(MSG_BUTTON_GET_HELP, callback_data="help_command"),
-         InlineKeyboardButton(MSG_BUTTON_ABOUT, callback_data="about_command")],
-        [InlineKeyboardButton(MSG_BUTTON_GITHUB, url="https://github.com/fyaz05/FileToLink/"),
-         InlineKeyboardButton(MSG_BUTTON_CLOSE, callback_data="close_panel")]
+         InlineKeyboardButton(MSG_BUTTON_ABOUT, callback_data="about_command")]
     ]
 
     if link:
         btns.append([InlineKeyboardButton(MSG_BUTTON_JOIN_CHANNEL.format(channel_title=title), url=link)])
 
-    await with_flood_retry(lambda: msg.reply_text(text=txt, reply_markup=InlineKeyboardMarkup(btns)))
+    await with_flood_retry(lambda: msg.reply_photo(
+        photo="https://i.ibb.co/5h7cy62b/IMG-7712.jpg",
+        caption=txt,
+        reply_markup=InlineKeyboardMarkup(btns)
+    ))
 
 @StreamBot.on_message(filters.command("help") & filters.private)
 async def help_command(bot: Client, msg: Message):
