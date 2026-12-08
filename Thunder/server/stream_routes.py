@@ -24,6 +24,7 @@ from Thunder.utils.canonical_files import (
     get_or_create_canonical_file,
 )
 from Thunder.utils.custom_dl import CHUNK_SIZE, ByteStreamer
+from Thunder.utils.chunk_cache import get_cached_chunk
 from Thunder.utils.flood_wait import FloodBudget
 from Thunder.utils.logger import logger
 from Thunder.utils.render_template import render_media_page, render_page
@@ -309,6 +310,31 @@ async def _serve_media_response(
     if request.method == 'HEAD':
         await response.prepare(request)
         request[HEADERS_SENT_KEY] = True
+        await response.write_eof()
+        return response
+
+    # Reuse one aligned Telegram chunk for small/single-chunk HTTP ranges.
+    # Larger and cross-chunk responses keep the existing streaming path.
+    chunk_index = start // CHUNK_SIZE
+    chunk_start = chunk_index * CHUNK_SIZE
+    if end < chunk_start + CHUNK_SIZE:
+        unique_id = _resolve_unique_id(file_info)
+        chunk_data = await get_cached_chunk(
+            streamer,
+            media_ref,
+            unique_id,
+            chunk_index,
+            file_size,
+            budget,
+        )
+        payload = chunk_data[start - chunk_start:end - chunk_start + 1]
+        if len(payload) != content_length:
+            raise RuntimeError(
+                f"Cached chunk returned {len(payload)} bytes for a {content_length}-byte range"
+            )
+        await response.prepare(request)
+        request[HEADERS_SENT_KEY] = True
+        await response.write(payload)
         await response.write_eof()
         return response
 
