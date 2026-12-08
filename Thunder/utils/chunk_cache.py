@@ -3,7 +3,7 @@ import asyncio
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 
-from Thunder.server.exceptions import FileNotFound
+from Thunder.server.exceptions import FileNotFound, StreamRetryable
 from Thunder.utils.custom_dl import CHUNK_SIZE
 
 MAX_CACHE_BYTES = 32 * 1024 * 1024
@@ -93,7 +93,10 @@ async def get_cached_chunk(
                 budget=budget,
             )
         ]
-        return b"".join(parts)
+        payload = b"".join(parts)
+        if len(payload) != chunk_length:
+            raise StreamRetryable(2, "Telegram returned an incomplete video chunk")
+        return payload
 
     return await chunk_cache.get((unique_id, chunk_index), load)
 
