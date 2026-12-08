@@ -68,11 +68,17 @@ async def help_callback(client: Client, callback_query: CallbackQuery):
         if force_button:
             buttons.append(force_button)
         buttons.append([InlineKeyboardButton(MSG_BUTTON_CLOSE, callback_data="close_panel")])
-        await with_flood_retry(lambda: message.edit_text(
-            text=MSG_HELP.format(max_files=Var.MAX_BATCH_FILES),
-            reply_markup=InlineKeyboardMarkup(buttons),
-            disable_web_page_preview=True
-        ))
+        if message.photo:
+            await with_flood_retry(lambda: message.edit_caption(
+                caption=MSG_HELP.format(max_files=Var.MAX_BATCH_FILES),
+                reply_markup=InlineKeyboardMarkup(buttons)
+            ))
+        else:
+            await with_flood_retry(lambda: message.edit_text(
+                text=MSG_HELP.format(max_files=Var.MAX_BATCH_FILES),
+                reply_markup=InlineKeyboardMarkup(buttons),
+                disable_web_page_preview=True
+            ))
     except MessageNotModified:
         pass
     except Exception as e:
@@ -91,11 +97,17 @@ async def about_callback(client: Client, callback_query: CallbackQuery):
                 InlineKeyboardButton(MSG_BUTTON_CLOSE, callback_data="close_panel")
             ]
         ]
-        await with_flood_retry(lambda: message.edit_text(
-            text=MSG_ABOUT,
-            reply_markup=InlineKeyboardMarkup(buttons),
-            disable_web_page_preview=True
-        ))
+        if message.photo:
+            await with_flood_retry(lambda: message.edit_caption(
+                caption=MSG_ABOUT,
+                reply_markup=InlineKeyboardMarkup(buttons)
+            ))
+        else:
+            await with_flood_retry(lambda: message.edit_text(
+                text=MSG_ABOUT,
+                reply_markup=InlineKeyboardMarkup(buttons),
+                disable_web_page_preview=True
+            ))
     except MessageNotModified:
         pass
     except Exception as e:
