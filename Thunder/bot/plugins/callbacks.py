@@ -59,6 +59,75 @@ async def get_force_channel_button(client: Client):
         )]
     return None
 
+
+@StreamBot.on_callback_query(filters.regex(r"^force_join_retry:\\d+$"))
+async def force_join_retry_callback(client: Client, callback_query: CallbackQuery):
+    """Recheck membership and process the original PM media after the user joins."""
+    try:
+        data = callback_query.data or ""
+        try:
+            requested_user_id = int(data.split(":", 1)[1])
+        except (IndexError, ValueError):
+            await callback_query.answer("This button is invalid. Please send the media again.", show_alert=True)
+            return
+
+        if not callback_query.from_user or callback_query.from_user.id != requested_user_id:
+            await callback_query.answer("This button belongs to another user.", show_alert=True)
+            return
+
+        prompt_message = _message(callback_query)
+        original_message = prompt_message.reply_to_message
+        if (
+            original_message is None
+            or not original_message.media
+            or not original_message.from_user
+            or original_message.from_user.id != requested_user_id
+        ):
+            await callback_query.answer(
+                "I couldn't find your original media. Please send it again.",
+                show_alert=True
+            )
+            return
+
+        from Thunder.utils.force_channel import force_channel_check
+        if not await force_channel_check(client, original_message, reply_on_failure=False):
+            await callback_query.answer(
+                "You haven't joined the channel yet. Join it, then tap Try Again.",
+                show_alert=True
+            )
+            return
+
+        await callback_query.answer("Membership verified. Preparing your links…")
+
+        # Import locally to avoid a plugin import cycle during startup.
+        from Thunder.bot.plugins.stream import process_single, validate_request_common
+        from Thunder.utils.bot_utils import log_newusr
+        from Thunder.utils.messages import MSG_PROCESSING_FILE
+        from Thunder.utils.rate_limiter import handle_rate_limited_request
+
+        async def _retry_media_handler(bot: Client, message: Message, **handler_kwargs):
+            shortener_val = await validate_request_common(bot, message)
+            if shortener_val is None:
+                return
+
+            await log_newusr(bot, message.from_user.id, message.from_user.first_name or "")
+            status_msg = await with_flood_retry(
+                lambda: message.reply_text(MSG_PROCESSING_FILE, quote=True)
+            )
+            await process_single(
+                bot,
+                message,
+                message,
+                status_msg,
+                shortener_val,
+                notification_msg=handler_kwargs.get("notification_msg")
+            )
+
+        await handle_rate_limited_request(client, original_message, _retry_media_handler)
+    except Exception as e:
+        logger.error(f"Error in force join retry callback: {e}", exc_info=True)
+        await _answer_error(callback_query)
+
 @StreamBot.on_callback_query(filters.regex(r"^help_command$"))
 async def help_callback(client: Client, callback_query: CallbackQuery):
     try:
