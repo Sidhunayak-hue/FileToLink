@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 from pyrogram import Client, filters
 from pyrogram.errors import MessageNotModified
+from pyrogram.enums import ButtonStyle
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message, User
 
 from Thunder.bot import StreamBot
@@ -100,8 +101,8 @@ async def start_command(bot: Client, msg: Message):
         txt += f"\n\n{MSG_COMMUNITY_CHANNEL.format(channel_title=title)}"
 
     btns = [
-        [InlineKeyboardButton(MSG_BUTTON_GET_HELP, callback_data="help_command", style="success"),
-         InlineKeyboardButton(MSG_BUTTON_ABOUT, callback_data="about_command", style="primary")]
+        [InlineKeyboardButton(MSG_BUTTON_GET_HELP, callback_data="help_command", style=ButtonStyle.SUCCESS),
+         InlineKeyboardButton(MSG_BUTTON_ABOUT, callback_data="about_command", style=ButtonStyle.PRIMARY)]
     ]
 
     if link:
@@ -121,13 +122,13 @@ async def help_command(bot: Client, msg: Message):
         await log_newusr(bot, msg.from_user.id, msg.from_user.first_name)
 
     txt = MSG_HELP.format(max_files=Var.MAX_BATCH_FILES)
-    btns = [[InlineKeyboardButton(MSG_BUTTON_ABOUT, callback_data="about_command")]]
+    btns = [[InlineKeyboardButton(MSG_BUTTON_ABOUT, callback_data="about_command", style=ButtonStyle.PRIMARY)]]
 
     link, title = await get_force_info(bot)
     if link:
         btns.append([InlineKeyboardButton(MSG_BUTTON_JOIN_CHANNEL.format(channel_title=title), url=link)])
 
-    btns.append([InlineKeyboardButton(MSG_BUTTON_CLOSE, callback_data="close_panel")])
+    btns.append([InlineKeyboardButton(MSG_BUTTON_CLOSE, callback_data="close_panel", style=ButtonStyle.DANGER)])
     await with_flood_retry(lambda: msg.reply_text(text=txt, reply_markup=InlineKeyboardMarkup(btns)))
 
 @StreamBot.on_message(filters.command("about") & filters.private)
@@ -138,7 +139,7 @@ async def about_command(bot: Client, msg: Message):
         await log_newusr(bot, msg.from_user.id, msg.from_user.first_name)
 
     btns = [
-        [InlineKeyboardButton(MSG_BUTTON_GET_HELP, callback_data="help_command")],
+        [InlineKeyboardButton(MSG_BUTTON_GET_HELP, callback_data="help_command", style=ButtonStyle.SUCCESS)],
         [InlineKeyboardButton(MSG_BUTTON_GITHUB, url="https://github.com/fyaz05/FileToLink/"),
          InlineKeyboardButton(MSG_BUTTON_CLOSE, callback_data="close_panel")]
     ]
