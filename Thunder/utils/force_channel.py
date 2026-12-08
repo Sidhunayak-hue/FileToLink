@@ -36,7 +36,12 @@ async def get_force_info(bot: Client):
         logger.error(f"Force channel error: {e}", exc_info=True)
         return None, None
 
-async def force_channel_check(client: Client, message: Message):
+async def force_channel_check(
+    client: Client,
+    message: Message,
+    *,
+    reply_on_failure: bool = True
+):
     if not Var.FORCE_CHANNEL_ID:
         return True
 
@@ -72,21 +77,31 @@ async def force_channel_check(client: Client, message: Message):
                 return True
 
         # Missing, left, or banned members must join before links are generated.
-        link, title = await get_force_info(client)
-        if link and title:
-            await with_flood_retry(lambda: message.reply_text(
-                MSG_COMMUNITY_CHANNEL.format(channel_title=title),
-                reply_markup=InlineKeyboardMarkup([[
-                    InlineKeyboardButton("Join Channel", url=link)
-                ]])
-            ))
-        else:
-            await with_flood_retry(lambda: message.reply_text(
-                "You must join the required channel to receive streaming links."
-            ))
+        if reply_on_failure:
+            link, title = await get_force_info(client)
+            if link and title:
+                await with_flood_retry(lambda: message.reply_text(
+                    MSG_COMMUNITY_CHANNEL.format(channel_title=title),
+                    quote=True,
+                    reply_markup=InlineKeyboardMarkup([
+                        [InlineKeyboardButton("Join Channel", url=link)],
+                        [InlineKeyboardButton(
+                            "Try Again",
+                            callback_data=f"force_join_retry:{message.from_user.id}"
+                        )],
+                    ])
+                ))
+            else:
+                await with_flood_retry(lambda: message.reply_text(
+                    "You must join the required channel to receive streaming links.",
+                    quote=True
+                ))
         return False
     except Exception as e:
         logger.error(f"Error checking force channel: {e}", exc_info=True)
-        await with_flood_retry(lambda: message.reply_text(
-            "An unexpected error occurred while checking channel membership. Please try again."))
+        if reply_on_failure:
+            await with_flood_retry(lambda: message.reply_text(
+                "An unexpected error occurred while checking channel membership. Please try again.",
+                quote=True
+            ))
         return False
