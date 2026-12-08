@@ -4,7 +4,7 @@ Answers with a join button and a re-check callback when membership is missing.
 """
 
 
-from pyrogram import Client
+from pyrogram import Client, enums
 from pyrogram.errors import UserNotParticipant
 from pyrogram.types import Chat, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
@@ -48,28 +48,42 @@ async def force_channel_check(client: Client, message: Message):
         while True:
             try:
                 member = await client.get_chat_member(Var.FORCE_CHANNEL_ID, message.from_user.id)
-                if member is None:
-                    logger.error(
-                        f"Failed to get chat member for {message.from_user.id} "
-                        f"in force channel {Var.FORCE_CHANNEL_ID} after retries."
-                    )
-                    return False
-                return True
+                break
             except FLOOD_WAIT_ERRORS as e:
                 wait = flood_wait_seconds(e)
                 logger.debug(f"{type(e).__name__} in force_channel_check, sleeping for {wait}s")
                 await sleep_flood_wait(e, seconds=wait)
-    except UserNotParticipant:
+            except UserNotParticipant:
+                member = None
+                break
+
+        allowed_statuses = {
+            enums.ChatMemberStatus.OWNER,
+            enums.ChatMemberStatus.ADMINISTRATOR,
+            enums.ChatMemberStatus.MEMBER,
+        }
+        if member is not None:
+            if member.status in allowed_statuses:
+                return True
+            if (
+                member.status == enums.ChatMemberStatus.RESTRICTED
+                and getattr(member, "is_member", False)
+            ):
+                return True
+
+        # Missing, left, or banned members must join before links are generated.
         link, title = await get_force_info(client)
         if link and title:
             await with_flood_retry(lambda: message.reply_text(
                 MSG_COMMUNITY_CHANNEL.format(channel_title=title),
                 reply_markup=InlineKeyboardMarkup([[
-                    InlineKeyboardButton("Join", url=link)
+                    InlineKeyboardButton("Join Channel", url=link)
                 ]])
             ))
         else:
-            await with_flood_retry(lambda: message.reply_text("You must join the channel to use this bot."))
+            await with_flood_retry(lambda: message.reply_text(
+                "You must join the required channel to receive streaming links."
+            ))
         return False
     except Exception as e:
         logger.error(f"Error checking force channel: {e}", exc_info=True)
