@@ -248,7 +248,8 @@ async def show_status(client: Client, message: Message):
         await reply(message, text=MSG_STATUS_ERROR)
 
 
-def _collect_system_stats() -> tuple[float, Any, float, int | None, Any, Any, Any]:
+def _collect_system_stats() -> tuple[float, Any, float, int | None, Any, Any, Any, int]:
+    process = psutil.Process(os.getpid())
     return (
         psutil.boot_time(),
         psutil.net_io_counters(),
@@ -257,6 +258,7 @@ def _collect_system_stats() -> tuple[float, Any, float, int | None, Any, Any, An
         psutil.cpu_freq(),
         psutil.virtual_memory(),
         psutil.disk_usage("."),
+        process.memory_info().rss,
     )
 
 
@@ -271,6 +273,7 @@ async def show_stats(client: Client, message: Message):
             cpu_freq,
             ram_info,
             disk,
+            process_ram,
         ) = await asyncio.to_thread(_collect_system_stats)
         sys_uptime_str = get_readable_time(int(time.time() - sys_uptime))
         bot_uptime_str = get_readable_time(int(time.time() - StartTime))
@@ -278,6 +281,16 @@ async def show_stats(client: Client, message: Message):
         ram_total = humanbytes(ram_info.total)
         ram_used = humanbytes(ram_info.used)
         ram_free = humanbytes(ram_info.free)
+
+        # work_loads counts active HTTP media responses, not unique viewers.
+        active_streams = sum(work_loads.values())
+        active_clients = len(multi_clients)
+        try:
+            await asyncio.wait_for(db.ping(), timeout=2.5)
+            database_status = "Connected"
+        except Exception as db_error:
+            logger.warning(f"Stats database health check failed: {db_error}")
+            database_status = "Unavailable"
 
         stats_text_val = MSG_SYSTEM_STATS.format(
             sys_uptime=sys_uptime_str,
@@ -288,10 +301,14 @@ async def show_stats(client: Client, message: Message):
             ram_total=ram_total,
             ram_used=ram_used,
             ram_free=ram_free,
+            process_ram=humanbytes(process_ram),
             disk_percent=disk.percent,
             total=humanbytes(disk.total),
             used=humanbytes(disk.used),
             free=humanbytes(disk.free),
+            active_streams=active_streams,
+            active_clients=active_clients,
+            database_status=database_status,
             upload=humanbytes(net_io_counters.bytes_sent if net_io_counters else 0),
             download=humanbytes(net_io_counters.bytes_recv if net_io_counters else 0)
         )
