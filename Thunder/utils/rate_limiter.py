@@ -39,6 +39,8 @@ class RateLimiter:
         self.request_queue: deque = deque()
         self.priority_queue: deque = deque()
         self.user_queue_counts: dict[int, int] = {}
+        # Bound priority bursts so regular users cannot starve under sustained premium load.
+        self._priority_streak = 0
 
         self.request_event: asyncio.Event = asyncio.Event()
         self.request_lock: asyncio.Lock = asyncio.Lock()
@@ -259,10 +261,17 @@ class RateLimiter:
                 await self.request_event.wait()
 
                 async with self.request_lock:
-                    if self.priority_queue:
+                    if self.priority_queue and (
+                        not self.request_queue or self._priority_streak < 5
+                    ):
                         queue, queue_type = self.priority_queue, "priority"
-                    else:
+                        self._priority_streak += 1
+                    elif self.request_queue:
                         queue, queue_type = self.request_queue, "regular"
+                        self._priority_streak = 0
+                    else:
+                        queue, queue_type = self.priority_queue, "priority"
+                        self._priority_streak += 1
                     if not queue:
                         self.request_event.clear()
                         continue
