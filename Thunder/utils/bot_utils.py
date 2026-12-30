@@ -4,9 +4,9 @@ Builds canonical and shortened links, checks channel membership, and sends the
 notifications that go to the owner or the log channel.
 """
 
+from collections.abc import Awaitable, Callable, Coroutine
 import asyncio
 import re
-from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any
 from urllib.parse import quote
 
