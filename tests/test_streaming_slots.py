@@ -74,9 +74,9 @@ async def server(monkeypatch):
     """Localhost app serving the real routes with a controllable streamer."""
     monkeypatch.setattr(sr, "parse_media_request", lambda path: (1, "abcdef"))
     monkeypatch.setattr(sr, "validate_public_hash", lambda h: "a" * 20)
+    streamers = {0: FakeStreamer()}
     holder = {
         "streamer": FakeStreamer(),
-        "streamers": {0: FakeStreamer()},
         "canonical_record": {
             "canonical_message_id": 1,
             "file_size": FILE_SIZE,
@@ -90,7 +90,7 @@ async def server(monkeypatch):
         return holder["canonical_record"]
 
     monkeypatch.setattr(sr, "get_file_by_hash", fake_get_file_by_hash)
-    monkeypatch.setattr(sr, "get_streamer", lambda client_id: holder["streamer"] if client_id == 0 else holder["streamers"][client_id])
+    monkeypatch.setattr(sr, "get_streamer", lambda client_id: holder["streamer"] if client_id == 0 else streamers[client_id])
 
     work_loads.clear()
     multi_clients.clear()
