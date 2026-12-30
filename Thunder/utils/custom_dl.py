@@ -4,6 +4,7 @@ The retry loop is manual rather than with_flood_retry() because a retry resumes 
 offset and every attempt shares one FloodBudget across the fetches it triggers.
 """
 
+import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from typing import Any
@@ -39,6 +40,8 @@ from Thunder.vars import Var
 # Must match the 1 MiB chunk stream_media() reads; stream_routes slices with it.
 CHUNK_SIZE = 1024 * 1024
 MAX_FILE_REF_RETRIES = 2
+STREAM_CHUNK_IDLE_TIMEOUT_SECONDS = 45
+MAX_STREAM_STALL_RETRIES = 2
 FILE_REFERENCE_ERRORS = (FileReferenceExpired, FileReferenceEmpty, FileReferenceInvalid)
 RETRYABLE_STREAM_ERRORS = (OSError, RPCError)
 
@@ -115,6 +118,7 @@ class ByteStreamer:
         last_error: Exception | None = None
         started_stream = False
         file_ref_retries = 0
+        stall_retries = 0
 
         while True:
             yielded_chunks = 0
@@ -122,11 +126,40 @@ class ByteStreamer:
                 async with aclosing(
                     self.client.stream_media(target, offset=chunk_offset, limit=chunk_limit)
                 ) as stream:
-                    async for chunk in stream:
+                    while True:
+                        try:
+                            chunk = await asyncio.wait_for(
+                                anext(stream),
+                                timeout=STREAM_CHUNK_IDLE_TIMEOUT_SECONDS,
+                            )
+                        except StopAsyncIteration:
+                            break
                         started_stream = True
                         yielded_chunks += 1
                         yield chunk
                 return
+            except TimeoutError as e:
+                chunk_offset, chunk_limit, done = _advance_window(
+                    chunk_offset, chunk_limit, yielded_chunks
+                )
+                if done:
+                    return
+                if not started_stream:
+                    raise StreamRetryable(
+                        2, "Telegram stream stalled before the first chunk"
+                    ) from e
+                if stall_retries >= MAX_STREAM_STALL_RETRIES:
+                    raise StreamRetryable(
+                        2, "Telegram stream remained stalled after recovery attempts"
+                    ) from e
+                stall_retries += 1
+                logger.warning(
+                    f"Telegram stream stalled; resuming at chunk {chunk_offset} "
+                    f"(recovery {stall_retries}/{MAX_STREAM_STALL_RETRIES})"
+                )
+                # The aclosing context above has closed the stalled iterator. Opening a
+                # fresh stream at the next chunk preserves the exact byte sequence.
+                continue
             except FLOOD_WAIT_ERRORS as e:
                 chunk_offset, chunk_limit, done = _advance_window(
                     chunk_offset, chunk_limit, yielded_chunks
