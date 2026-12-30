@@ -75,10 +75,10 @@ class TestBanCache:
         monkeypatch.setattr(db.banned_users_col, "find_one", slow_find)
         lookup = asyncio.create_task(db.is_user_banned(USER))
         await entered.wait()
-        db.invalidate_ban_cache(USER)
+        db.invalidate_ban_cache('user_id', USER)
         release.set()
         assert await lookup == {"user_id": USER}
-        assert db._ban_cache.get(USER, MISSING) is MISSING
+        assert db._ban_cache.get(('user_id', USER), MISSING) is MISSING
 
 
 class TestForceChannelCache:
@@ -153,7 +153,7 @@ async def test_database_outage_costs_one_timeout(monkeypatch, tokens_on, shorten
     monkeypatch.setattr(db.banned_users_col, "find_one", down)
     monkeypatch.setattr(db.authorized_users_col, "find_one", down)
     if ban_cached:
-        db._ban_cache.set(USER, None)
+        db._ban_cache.set(('user_id', USER), None)
     message = SimpleNamespace(from_user=SimpleNamespace(id=USER), reply_text=reply_text)
     result = await stream.validate_request_common(cast(Any, None), cast(Any, message))
     assert result is (None if tokens_on else shorten)
