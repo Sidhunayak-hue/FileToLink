@@ -80,16 +80,18 @@ async def force_channel_check(
         if reply_on_failure:
             link, title = await get_force_info(client)
             if link and title:
+                buttons = [[InlineKeyboardButton("Join Channel", url=link)]]
+                if message.from_user is not None:
+                    buttons.append([
+                        InlineKeyboardButton(
+                            "Try Again",
+                            callback_data=f"force_join_retry:{message.from_user.id}"
+                        )
+                    ])
                 await with_flood_retry(lambda: message.reply_text(
                     MSG_COMMUNITY_CHANNEL.format(channel_title=title),
                     quote=True,
-                    reply_markup=InlineKeyboardMarkup([
-                        [InlineKeyboardButton("Join Channel", url=link)],
-                        [InlineKeyboardButton(
-                            "Try Again",
-                            callback_data=f"force_join_retry:{message.from_user.id}"
-                        )],
-                    ])
+                    reply_markup=InlineKeyboardMarkup(buttons),
                 ))
             else:
                 await with_flood_retry(lambda: message.reply_text(
