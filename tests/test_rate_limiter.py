@@ -13,7 +13,12 @@ from pyrogram.client import Client
 from pyrogram.errors import FloodPremiumWait
 from pyrogram.types import Message
 
-from Thunder.utils.rate_limiter import QueueFullError, RateLimiter, handle_rate_limited_request
+from Thunder.utils.rate_limiter import (
+    QueueFullError,
+    RateLimiter,
+    UserQueueFullError,
+    handle_rate_limited_request,
+)
 from Thunder.vars import Var
 
 NON_OWNER_ID = Var.OWNER_ID + 1
@@ -543,7 +548,7 @@ class TestPerUserQueueLimit:
 
         await limiter.add_to_queue(work, NON_OWNER_ID)
         await limiter.add_to_queue(work, NON_OWNER_ID)
-        with pytest.raises(Exception, match="User queue limit reached"):
+        with pytest.raises(UserQueueFullError, match="User queue limit reached"):
             await limiter.add_to_queue(work, NON_OWNER_ID)
         assert limiter.user_queue_counts[NON_OWNER_ID] == 2
         assert len(limiter.request_queue) == 2
