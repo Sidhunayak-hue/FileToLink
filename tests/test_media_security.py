@@ -29,6 +29,7 @@ def test_content_disposition_has_safe_ascii_and_utf8_filenames():
     header = build_content_disposition("attachment", "../ఫైల్\r\nX-Evil: yes.mkv")
     assert header.startswith('attachment; filename=".._')
     assert "filename*=UTF-8''" in header
-    assert "\r" not in header and "\n" not in header
+    assert "\r" not in header
+    assert "\n" not in header
     assert "/" not in header
     assert "X-Evil" in header  # the text remains harmless filename content, not a new header
