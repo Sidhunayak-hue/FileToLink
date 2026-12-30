@@ -51,10 +51,10 @@ async def drain_background_tasks() -> None:
         await asyncio.gather(*tuple(background_tasks), return_exceptions=True)
 
 
-async def send_to_storage(operation: Callable[[], Awaitable[Any]]) -> Any:
-    """Serialize writes to BIN_CHANNEL so concurrent flood waits do not synchronize."""
+async def send_to_storage(operation: Callable[[], Awaitable[Any]], *, attempts: int = 2) -> Any:
+    """Serialize writes to BIN_CHANNEL and apply a bounded retry budget."""
     async with _storage_gate:
-        return await with_flood_retry(operation)
+        return await with_flood_retry(operation, attempts=attempts)
 
 
 def escape_markdown(text: str, *, code: bool = False, html: bool = True) -> str:
