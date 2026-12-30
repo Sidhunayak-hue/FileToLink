@@ -56,6 +56,14 @@ async def send_to_storage(operation: Callable[[], Awaitable[Any]]) -> Any:
         return await with_flood_retry(operation)
 
 
+def escape_markdown(value: str, code: bool = False) -> str:
+    """Escape Telegram MarkdownV2 characters without changing the displayed text."""
+    if code:
+        return value.replace("\\", "\\\\").replace("`", "\\`")
+    special = "_*[]()~`>#+-=|{}.!\\"
+    return "".join(f"\\{char}" if char in special else char for char in value)
+
+
 def quote_media_name(file_name: str) -> str:
     return quote(str(file_name).replace("/", "_"), safe="")
 
