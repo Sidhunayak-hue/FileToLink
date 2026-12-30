@@ -634,3 +634,40 @@ async def test_rate_limit_tracking_is_bounded_and_reclaims_stale_users(limiter, 
     now += limiter.rate_limit_period_seconds + 1
     assert await limiter.check_limits(103) is True
     assert set(limiter.user_requests) == {103}
+
+
+async def test_priority_burst_does_not_starve_regular_queue(limiter):
+    order = []
+    completed = asyncio.Event()
+
+    def enqueue(queue, label):
+        async def work():
+            order.append(label)
+            if len(order) == 7:
+                completed.set()
+
+        queue.append({
+            "func": work,
+            "user_id": Var.OWNER_ID,
+            "args": (),
+            "kwargs": {},
+            "timestamp": 0,
+            "user_priority": "owner" if label.startswith("priority") else "regular",
+            "file_identifier": None,
+        })
+
+    for index in range(6):
+        enqueue(limiter.priority_queue, f"priority-{index}")
+    enqueue(limiter.request_queue, "regular")
+
+    task = asyncio.create_task(limiter.request_executor())
+    try:
+        await asyncio.wait_for(completed.wait(), timeout=2)
+    finally:
+        await limiter.shutdown()
+        await asyncio.wait_for(task, timeout=2)
+
+    assert order[:6] == [
+        "priority-0", "priority-1", "priority-2", "priority-3", "priority-4", "regular"
+    ]
+    assert order[6] == "priority-5"
