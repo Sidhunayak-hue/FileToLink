@@ -16,13 +16,13 @@ from Thunder import StartTime, __version__
 from Thunder.bot import StreamBot, multi_clients, work_loads
 from Thunder.server.exceptions import FileNotFound, InvalidHash, StreamRetryable, StreamThrottled
 from Thunder.utils.bot_utils import gen_canonical_links, quote_media_name
-from Thunder.utils.file_properties import fetch_message, get_media
 from Thunder.utils.canonical_files import (
     PUBLIC_HASH_LENGTH,
     get_file_by_hash,
     get_or_create_canonical_file,
 )
 from Thunder.utils.custom_dl import CHUNK_SIZE, ByteStreamer
+from Thunder.utils.file_properties import fetch_message, get_media
 from Thunder.utils.flood_wait import FloodBudget
 from Thunder.utils.logger import logger
 from Thunder.utils.render_template import render_media_page, render_page
@@ -53,7 +53,7 @@ async def integration_stream_link(request: web.Request):
     except (ValueError, TypeError, KeyError):
         raise web.HTTPBadRequest(
             text="source_chat_id and source_message_id are required"
-        )
+        ) from None
 
     # Fetch original message using Thunder's Telegram bot
     try:
@@ -106,7 +106,7 @@ async def integration_stream_link(request: web.Request):
         )
         raise web.HTTPInternalServerError(
             text="Unable to generate streaming link"
-        )
+        ) from e
 
 SECURE_HASH_LENGTH = 6
 MAX_CONCURRENT_PER_CLIENT = 8
