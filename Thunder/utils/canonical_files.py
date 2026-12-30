@@ -4,17 +4,18 @@ import asyncio
 import datetime
 import hashlib
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, PyMongoError
+from pyrogram.errors import InternalServerError, ServiceUnavailable
 from pyrogram.types import Message
 
 from Thunder.bot import StreamBot
 from Thunder.utils.database import db
 from Thunder.utils.file_properties import fetch_message, get_fname, get_media, get_uniqid, mime_from_media
-from Thunder.utils.flood_wait import FLOOD_WAIT_ERRORS, with_flood_retry
+from Thunder.utils.flood_wait import FLOOD_WAIT_ERRORS, Deadline, with_flood_retry
 from Thunder.utils.logger import logger
 from Thunder.vars import Var
 
@@ -67,6 +68,7 @@ def build_file_record(
         "first_source_chat_id": source_chat_id,
         "first_source_message_id": source_message_id,
         "created_at": now,
+        "updated_at": _utc_now_ms(),
         "last_seen_at": now,
         "seen_count": 1,
         "reuse_count": 0
@@ -97,45 +99,88 @@ def _cache_get(
     return value
 
 
+_EPOCH = datetime.datetime.min.replace(tzinfo=datetime.UTC)
+
+
+def _normalize_updated_at(value: Any) -> datetime.datetime:
+    if not isinstance(value, datetime.datetime):
+        return _EPOCH
+    return value if value.tzinfo is not None else value.replace(tzinfo=datetime.UTC)
+
+
+def _record_updated_at(record: dict[str, Any]) -> datetime.datetime:
+    return _normalize_updated_at(record.get("updated_at"))
+
+
+def _utc_now_ms() -> datetime.datetime:
+    now = datetime.datetime.now(datetime.UTC)
+    return now.replace(microsecond=(now.microsecond // 1000) * 1000)
+
+
+def _next_updated_at(previous: Any) -> datetime.datetime:
+    candidate = _utc_now_ms()
+    previous_at = _normalize_updated_at(previous)
+    if candidate <= previous_at:
+        candidate = previous_at + datetime.timedelta(milliseconds=1)
+    return candidate
+
+
+def _is_newer_record(current: dict[str, Any], incoming: dict[str, Any]) -> bool:
+    current_ts = _record_updated_at(current)
+    incoming_ts = _record_updated_at(incoming)
+    if current_ts != incoming_ts:
+        return current_ts > incoming_ts
+    current_id = current.get("canonical_message_id")
+    incoming_id = incoming.get("canonical_message_id")
+    if isinstance(current_id, int) and isinstance(incoming_id, int) and current_id != incoming_id:
+        return current_id > incoming_id
+    return False
+
+
+def _cache_slots(
+    record: dict[str, Any],
+) -> list[tuple[OrderedDict[Any, tuple[float, dict[str, Any]]], Any]]:
+    slots = []
+    if record.get("file_unique_id"):
+        slots.append((_cache_by_unique_id, record["file_unique_id"]))
+    if record.get("public_hash"):
+        slots.append((_cache_by_hash, record["public_hash"]))
+    if record.get("canonical_message_id") is not None:
+        slots.append((_cache_by_message_id, record["canonical_message_id"]))
+    return slots
+
+
 def _remember(record: dict[str, Any]) -> dict[str, Any]:
+    """Cache a record unless a newer version is already present."""
     global _insert_counter
-    now = asyncio.get_running_loop().time()
-    file_unique_id = record.get("file_unique_id")
-    public_hash = record.get("public_hash")
-    canonical_message_id = record.get("canonical_message_id")
+    slots = _cache_slots(record)
+    newest = record
+    for cache, key in slots:
+        cached = _cache_get(cache, key)
+        if cached is not None and cached is not newest and _is_newer_record(cached, newest):
+            newest = cached
 
     _insert_counter += 1
-    should_prune = (_insert_counter % _CACHE_PRUNE_INTERVAL == 0)
-
-    if file_unique_id:
-        _cache_by_unique_id[file_unique_id] = (now, record)
-        _cache_by_unique_id.move_to_end(file_unique_id)
-        if should_prune:
-            _prune_cache(_cache_by_unique_id)
-    if public_hash:
-        _cache_by_hash[public_hash] = (now, record)
-        _cache_by_hash.move_to_end(public_hash)
-        if should_prune:
-            _prune_cache(_cache_by_hash)
-    if canonical_message_id is not None:
-        _cache_by_message_id[canonical_message_id] = (now, record)
-        _cache_by_message_id.move_to_end(canonical_message_id)
-        if should_prune:
-            _prune_cache(_cache_by_message_id)
-    return record
+    now = asyncio.get_running_loop().time()
+    should_prune = _insert_counter % _CACHE_PRUNE_INTERVAL == 0
+    for cache, key in slots:
+        if newest is record or _cache_get(cache, key) is not newest:
+            cache[key] = (now, newest)
+            cache.move_to_end(key)
+            if should_prune:
+                _prune_cache(cache)
+    return newest
 
 
 def _forget(record: dict[str, Any]) -> None:
-    file_unique_id = record.get("file_unique_id")
-    public_hash = record.get("public_hash")
-    canonical_message_id = record.get("canonical_message_id")
-
-    if file_unique_id:
-        _cache_by_unique_id.pop(file_unique_id, None)
-    if public_hash:
-        _cache_by_hash.pop(public_hash, None)
-    if canonical_message_id is not None:
-        _cache_by_message_id.pop(canonical_message_id, None)
+    """Forget only this version; a late stale lookup must not evict its replacement."""
+    for cache, key in _cache_slots(record):
+        cached = _cache_get(cache, key)
+        if (
+            cached is not None
+            and cached.get("canonical_message_id") == record.get("canonical_message_id")
+        ):
+            cache.pop(key, None)
 
 
 async def get_file_by_unique_id(
@@ -154,7 +199,9 @@ async def get_file_by_unique_id(
     if record:
         return _remember(record)
     if primary:
-        _cache_by_unique_id.pop(file_unique_id, None)
+        cached = _cache_get(_cache_by_unique_id, file_unique_id)
+        if cached is not None:
+            _forget(cached)
     return None
 
 async def get_file_by_hash(
