@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "phase1/**"]
   pull_request:
   workflow_dispatch:
   schedule:
@@ -22,7 +22,7 @@ concurrency:
 jobs:
   test:
     # Runs on the upstream repository, not in every fork.
-    if: github.repository == 'fyaz05/FileToLink' || github.event_name == 'pull_request'
+    if: github.repository == 'fyaz05/FileToLink' || github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/phase1/')
     strategy:
       fail-fast: false
       matrix:
@@ -51,7 +51,7 @@ jobs:
 
   typecheck:
     # Runs on the upstream repository, not in every fork.
-    if: github.repository == 'fyaz05/FileToLink' || github.event_name == 'pull_request'
+    if: github.repository == 'fyaz05/FileToLink' || github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/phase1/')
     # Linux only: uvloop is excluded on Windows (and wzgram/warpcrypto may lack wheels), causing import-not-found.
     runs-on: ubuntu-latest
     timeout-minutes: 10
