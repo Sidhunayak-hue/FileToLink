@@ -17,9 +17,11 @@ class FakeStreamer:
         self.byte = byte
         self.fail_after = fail_after
         self.closed = False
+        self.get_message_calls = 0
         self.message = SimpleNamespace(id=1)
 
     async def get_message(self, message_id, budget=None):
+        self.get_message_calls += 1
         assert message_id == 1
         return self.message
 
@@ -56,8 +58,8 @@ async def test_midstream_failure_resumes_on_another_client_without_duplicate_byt
     sr.streamers.clear()
     sr.client_rest_until.clear()
     sr.reset_selection_state()
-    multi_clients.update({0: object(), 1: object()})
-    work_loads.update({0: 0, 1: 0})
+    multi_clients.update({0: object(), 1: object(), 2: object(), 3: object()})
+    work_loads.update({0: 0, 1: 0, 2: 0, 3: 0})
 
     app = web.Application()
     app.add_routes(sr.routes)
@@ -89,7 +91,9 @@ async def test_midstream_recovery_is_bounded_when_all_clients_fail(monkeypatch):
 
     first = FakeStreamer(byte=b"x", fail_after=2)
     second = FakeStreamer(byte=b"y", fail_after=0)
-    streamers = {0: first, 1: second}
+    third = FakeStreamer(byte=b"z", fail_after=0)
+    fourth = FakeStreamer(byte=b"w", fail_after=0)
+    streamers = {0: first, 1: second, 2: third, 3: fourth}
     monkeypatch.setattr(sr, "get_streamer", lambda client_id: streamers[client_id])
 
     multi_clients.clear()
@@ -111,7 +115,13 @@ async def test_midstream_recovery_is_bounded_when_all_clients_fail(monkeypatch):
         assert response.status == 200
         assert first.closed is True
         assert second.closed is True
-        assert work_loads == {0: 0, 1: 0}
+        assert third.closed is True
+        assert fourth.closed is False
+        assert first.get_message_calls == 1
+        assert second.get_message_calls == 1
+        assert third.get_message_calls == 1
+        assert fourth.get_message_calls == 0
+        assert work_loads == {0: 0, 1: 0, 2: 0, 3: 0}
         assert sr.MAX_MIDSTREAM_RECOVERIES == 2
     finally:
         await client.close()
