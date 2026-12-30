@@ -379,11 +379,11 @@ async def get_or_create_canonical_file(
                 schedule_touch_file_record(reusable_record, reused=True)
                 return reusable_record, None, True
 
-            claim_acquired = await db.acquire_file_ingest_claim(
+            claim_token = await db.acquire_file_ingest_claim(
                 file_unique_id,
                 ttl_seconds=_INGEST_CLAIM_TTL_SECONDS
             )
-            if not claim_acquired:
+            if not claim_token:
                 reusable_record = await _wait_for_other_worker_canonical_record(file_unique_id)
                 if reusable_record:
                     schedule_touch_file_record(reusable_record, reused=True)
@@ -436,7 +436,7 @@ async def get_or_create_canonical_file(
                     logger.error(f"Error creating canonical file for {file_unique_id}: {e}", exc_info=True)
                     return None, stored_message, False
             finally:
-                await db.release_file_ingest_claim(file_unique_id)
+                await db.release_file_ingest_claim(file_unique_id, claim_token)
 
         logger.error(f"Max ingest retries ({_MAX_INGEST_RETRIES}) exhausted for {file_unique_id}")
         return None, None, False
