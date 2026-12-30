@@ -557,6 +557,7 @@ async def _serve_media_response(
         limit=content_length,
         budget=budget,
     )
+    streams_to_close = [stream]
 
     try:
         while bytes_sent < content_length:
@@ -615,6 +616,7 @@ async def _serve_media_response(
                         limit=content_length - bytes_sent,
                         budget=budget,
                     )
+                    streams_to_close.append(stream)
                     bytes_to_skip = (start + bytes_sent) % CHUNK_SIZE
                     logger.warning(
                         f"Resuming message {media_id} on Telegram client {lease.client_id} "
@@ -644,7 +646,8 @@ async def _serve_media_response(
                 budget.reset()
 
     finally:
-        await _close_stream_safely(stream)
+        for active_stream in streams_to_close:
+            await _close_stream_safely(active_stream)
 
     if bytes_sent < content_length:
         if not request.get(HEADERS_SENT_KEY):
