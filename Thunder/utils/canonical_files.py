@@ -23,6 +23,7 @@ PUBLIC_HASH_LENGTH = 20
 _CACHE_TTL_SECONDS = 600
 _CACHE_MAX_ITEMS = 4096
 _INGEST_CLAIM_TTL_SECONDS = 60
+_CANONICAL_FETCH_DEADLINE_SECONDS = 30.0
 _INGEST_CLAIM_WAIT_SECONDS = 15
 _INGEST_CLAIM_POLL_SECONDS = 0.5
 _MAX_INGEST_RETRIES = 10
@@ -304,7 +305,7 @@ async def _fetch_canonical_message(record: dict[str, Any]) -> Message | None:
         return None
 
     try:
-        deadline = Deadline(Var.OPERATION_SETUP_DEADLINE)
+        deadline = Deadline(_CANONICAL_FETCH_DEADLINE_SECONDS)
         message = await with_flood_retry(
             lambda: fetch_message(StreamBot, int(Var.BIN_CHANNEL), int(canonical_message_id)),
             deadline=deadline,
