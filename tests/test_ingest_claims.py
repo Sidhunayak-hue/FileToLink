@@ -28,6 +28,17 @@ class FakeClaimCollection:
         self.document.update(update["$set"])
         return {"_id": self.document["_id"]}
 
+    async def update_one(self, query, update):
+        if (
+            self.document is not None
+            and self.document.get("_id") == query["_id"]
+            and self.document.get("owner_token") == query["owner_token"]
+            and self.document.get("expires_at") > query["expires_at"]["$gt"]
+        ):
+            self.document.update(update["$set"])
+            return type("UpdateResult", (), {"matched_count": 1})()
+        return type("UpdateResult", (), {"matched_count": 0})()
+
     async def delete_one(self, query):
         if (
             self.document is not None
@@ -72,3 +83,19 @@ async def test_ingest_claim_returns_none_when_another_worker_owns_live_lease():
     token = await db.acquire_file_ingest_claim("unique-file", ttl_seconds=60)
     assert token
     assert await db.acquire_file_ingest_claim("unique-file", ttl_seconds=60) is None
+
+
+async def test_ingest_claim_renewal_requires_current_owner():
+    db = make_db()
+    token = await db.acquire_file_ingest_claim("unique-file", ttl_seconds=60)
+    assert token
+
+    old_expiry = db.file_ingest_locks_col.document["expires_at"]
+    assert await db.renew_file_ingest_claim(
+        "unique-file", token, ttl_seconds=120
+    ) is True
+    assert db.file_ingest_locks_col.document["expires_at"] > old_expiry
+
+    assert await db.renew_file_ingest_claim(
+        "unique-file", "wrong-owner", ttl_seconds=120
+    ) is False
