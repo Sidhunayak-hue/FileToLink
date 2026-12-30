@@ -521,6 +521,11 @@ def _fit_batch_dm_prefix(chat_title: str, urls: list[str], limit: int = 4096) ->
     return best
 
 
+def _render_batch_link_chunk(chunk: list[str]) -> str:
+    escaped = "\n".join(html.escape(item) for item in chunk)
+    return MSG_BATCH_LINKS_READY.format(count=len(chunk)) + f"\n\n<code>{escaped}</code>"
+
+
 def _chunk_batch_links(urls: list[str], prefix: str = "", limit: int = 4096) -> list[list[str]]:
     chunks: list[list[str]] = []
     current: list[str] = []
@@ -609,8 +614,7 @@ async def process_batch(
     chunks = _chunk_batch_links(links_list, prefix=dm_prefix)
     dm_failed_notified = False
     for index, chunk in enumerate(chunks):
-        escaped_chunk = "\n".join(html.escape(item) for item in chunk)
-        chunk_text = MSG_BATCH_LINKS_READY.format(count=len(chunk)) + f"\n\n<code>{escaped_chunk}</code>"
+        chunk_text = _render_batch_link_chunk(chunk)
         await with_flood_retry(partial(
             msg.reply_text,
             chunk_text,
