@@ -1018,7 +1018,6 @@ async def test_throttled_canonical_validation_preserves_existing_record(monkeypa
         voice=None,
         video_note=None,
     )
-    expected_stored_msg = as_message(new_stored)
     record, stored_msg, reused = await canonical_files.get_or_create_canonical_file(
         as_message(source_msg),
         fake_copy,
