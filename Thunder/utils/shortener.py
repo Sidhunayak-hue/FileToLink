@@ -1,7 +1,6 @@
-"""URL shortener plugins: one per provider, chosen by the configured site.
+"""URL shortener plugins, selected by the configured site.
 
-``shorten`` returns the original URL when no plugin matches or the provider
-fails, so a broken shortener never breaks link generation.
+``shorten`` falls back to the original URL when no plugin matches or a request fails.
 """
 
 import asyncio
@@ -10,64 +9,181 @@ from abc import ABC, abstractmethod
 from base64 import b64encode
 from random import choice, random
 from typing import Any
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlparse
 
-import cloudscraper
+from curl_cffi.requests import AsyncSession
 
 from Thunder.utils.logger import logger
+from Thunder.utils.ttl_cache import TTLCache
 from Thunder.vars import Var
 
 REQUEST_TIMEOUT_SECONDS = 10
+CHALLENGE_HEADER = "cf-mitigated"
 
 
-def normalize_short_link(value: Any, fallback: str) -> str:
-    """Accept only a single public HTTP(S) URL from a shortener response."""
-    if not isinstance(value, str):
-        return fallback
-    candidate = value.strip()
-    if not candidate or any(ord(char) < 32 or char.isspace() for char in candidate):
-        return fallback
-    if "://" not in candidate:
-        candidate = f"https://{candidate}"
+def _extract_host(site: str) -> str:
+    """Return the lowercased host without port or trailing DNS dot."""
+    cleaned = (site or "").strip()
+    if "://" in cleaned:
+        cleaned = cleaned.split("://", 1)[1]
+    host = cleaned.split("/", 1)[0].split("\\", 1)[0].split("?", 1)[0].split("#", 1)[0].casefold()
+    if host.startswith("["):
+        host = host.split("]", 1)[0].lstrip("[")
+    else:
+        host = host.split(":", 1)[0]
+    return host.removesuffix(".")
+
+
+def _host_is(domain: str, *names: str) -> bool:
+    host = _extract_host(domain)
+    return any(host == name or host.endswith(f".{name}") for name in names)
+
+
+_ZERO_WIDTH_CHARS = ("\u200b", "\u200c", "\u200d", "\ufeff")
+_LINKVERTISE_HOSTS = (
+    "link-to.net",
+    "up-to-down.net",
+    "direct-link.net",
+    "file-link.net",
+)
+
+
+def _has_forbidden_chars(text: str) -> bool:
+    return (
+        any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text)
+        or any(zw in text for zw in _ZERO_WIDTH_CHARS)
+    )
+
+
+def _extract_origin(site: str) -> str:
+    """Return an https origin (and base path) for a configured domain, or an empty string."""
+    raw = (site or "").strip()
+    if not raw or "\\" in raw or _has_forbidden_chars(raw):
+        return ""
+    if "://" not in raw:
+        raw = f"https://{raw}"
     try:
-        parsed = urlsplit(candidate)
-        host = parsed.hostname or ""
+        parsed = urlparse(raw)
         port = parsed.port
-        if parsed.scheme.lower() not in {"http", "https"} or not host:
-            return fallback
-        if parsed.username is not None or parsed.password is not None or port == 0:
-            return fallback
+    except ValueError:
+        return ""
+    host = parsed.hostname or ""
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not host
+        or port == 0
+        or parsed.username is not None
+        or parsed.password is not None
+        or not _valid_link_host(host, allow_single_label=True)
+    ):
+        return ""
+    netloc = f"[{host}]" if ":" in host else host
+    if port is not None:
+        netloc = f"{netloc}:{port}"
+    return f"https://{netloc}{parsed.path.rstrip('/')}"
+
+
+def _valid_link_host(host: str, *, allow_single_label: bool = False) -> bool:
+    if not host or "%" in host:
+        return False
+    if ":" in host or host[0].isdigit():
         try:
             address = ipaddress.ip_address(host)
         except ValueError:
-            try:
-                ascii_host = host.encode("idna").decode("ascii").rstrip(".")
-            except UnicodeError:
-                return fallback
-            labels = ascii_host.split(".")
-            if (len(ascii_host) > 253 or len(labels) < 2 or
-                    any(not label or len(label) > 63 or label.startswith("-") or
-                        label.endswith("-") or not all(c.isalnum() or c == "-" for c in label)
-                        for label in labels)):
-                return fallback
+            pass
         else:
-            if not address.is_global:
-                return fallback
-        netloc = host
-        if ":" in host:
-            netloc = f"[{host}]"
-        if port is not None:
-            netloc = f"{netloc}:{port}"
-        return parsed._replace(scheme="https", netloc=netloc).geturl()
-    except ValueError:
-        return fallback
+            if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+                address = address.ipv4_mapped
+            return not (address.is_unspecified or address.is_link_local or address.is_multicast)
+    try:
+        ascii_host = host.encode("idna").decode("ascii").removesuffix(".")
+    except UnicodeError:
+        return False
+    if not ascii_host or len(ascii_host) > 253:
+        return False
+    labels = ascii_host.split(".")
+    if len(labels) < (1 if allow_single_label else 2) or labels[-1].isdigit():
+        return False
+    for label in labels:
+        if not 1 <= len(label) <= 63 or label.startswith("-") or label.endswith("-"):
+            return False
+        if not all(char.isalnum() or char == "-" for char in label):
+            return False
+    return True
 
+
+def _normalize_link(value: Any) -> str:
+    """Return the first single-token http(s) URL with a valid host, or an empty string."""
+    if not isinstance(value, str):
+        return ""
+    first_line = next((line.strip() for line in value.splitlines() if line.strip()), "")
+    if not first_line or _has_forbidden_chars(first_line):
+        return ""
+    token = first_line
+    if token.lower().startswith(("http://", "https://")):
+        scheme, rest = token.split("://", 1)
+        token = f"{scheme.lower()}://{rest}"
+        has_explicit_scheme = True
+    else:
+        # Scheme-less short links must carry a path (e.g. cutt.ly/x), not bare words.
+        if "/" not in token:
+            return ""
+        token = f"https://{token}"
+        has_explicit_scheme = False
+    try:
+        parsed = urlparse(token)
+        port = parsed.port
+    except ValueError:
+        return ""
+    host = parsed.hostname or ""
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or port == 0
+        or parsed.username is not None
+        or parsed.password is not None
+        or not _valid_link_host(host)
+    ):
+        return ""
+    if not has_explicit_scheme and not parsed.path.strip("/"):
+        return ""
+    return token
+
+
+def normalize_short_link(value: Any, fallback: str) -> str:
+    """Compatibility helper: validate a provider result or keep the original URL."""
+    return _normalize_link(value) or fallback
+
+
+def _json_dict(response) -> dict:
+    """Return a JSON object payload, or an empty dict for errors and non-objects."""
+    try:
+        payload = response.json()
+    except Exception:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _consume_task_exception(task: asyncio.Task[Any]) -> None:
+    if not task.cancelled():
+        task.exception()
 
 
 class ShortenerPlugin(ABC):
+    uses_session: bool = True
     # Injected by ShortenerSystem.initialize(); part of every plugin's contract.
     session: Any
     domain: str
+    _cached_origin: str | None = None
+    _cached_key_pair: tuple[str, str] | None = None
+
+    def _quoted_key(self, api_key: str) -> str:
+        cached = self._cached_key_pair
+        if cached is not None and cached[0] == api_key:
+            return cached[1]
+        quoted = quote(api_key, safe="")
+        self._cached_key_pair = (api_key, quoted)
+        return quoted
 
     @classmethod
     @abstractmethod
@@ -77,68 +193,90 @@ class ShortenerPlugin(ABC):
     @abstractmethod
     async def shorten(self, url: str, api_key: str) -> str:
         pass
+
+    async def _request(self, method: str, url: str, **kwargs):
+        kwargs.setdefault("timeout", REQUEST_TIMEOUT_SECONDS)
+        # Do not forward auth headers or keys across redirects.
+        kwargs.setdefault("allow_redirects", False)
+        response = await self.session.request(method, url, **kwargs)
+        if str(response.headers.get(CHALLENGE_HEADER, "")).lower() == "challenge":
+            logger.error(
+                "URL shortener hit a Cloudflare challenge; browser impersonation cannot solve it."
+            )
+        elif response.status_code >= 300:
+            logger.warning(f"Shortener {type(self).__name__} returned HTTP {response.status_code}")
+        return response
 
 
 class LinkvertisePlugin(ShortenerPlugin):
+    uses_session = False
+
     @classmethod
     def matches(cls, domain: str) -> bool:
-        return "linkvertise" in domain
+        return _host_is(domain, "linkvertise.com", "linkvertise.de", "linkvertise.net")
 
     async def shorten(self, url: str, api_key: str) -> str:
         encoded_url = quote(b64encode(url.encode("utf-8")))
-        return choice([
-            f"https://link-to.net/{api_key}/{random() * 1000}/dynamic?r={encoded_url}",
-            f"https://up-to-down.net/{api_key}/{random() * 1000}/dynamic?r={encoded_url}",
-            f"https://direct-link.net/{api_key}/{random() * 1000}/dynamic?r={encoded_url}",
-            f"https://file-link.net/{api_key}/{random() * 1000}/dynamic?r={encoded_url}",
-        ])
+        key = self._quoted_key(api_key)
+        host = choice(_LINKVERTISE_HOSTS)
+        return f"https://{host}/{key}/{random() * 1000}/dynamic?r={encoded_url}"
 
 
 class BitlyPlugin(ShortenerPlugin):
     @classmethod
     def matches(cls, domain: str) -> bool:
-        return "bitly.com" in domain
+        return _host_is(domain, "bitly.com", "bit.ly")
 
     async def shorten(self, url: str, api_key: str) -> str:
-        response = await asyncio.to_thread(
-            self.session.post,
-            "https://api-ssl.bit.ly/v4/shorten",
+        response = await self._request(
+            "POST",
+            "https://api-ssl.bitly.com/v4/shorten",
             json={"long_url": url},
             headers={"Authorization": f"Bearer {api_key}"},
-            timeout=REQUEST_TIMEOUT_SECONDS,
         )
-        if response.status_code == 200:
-            return response.json()["link"]
+        # Bitly returns 201 for new Bitlinks and 200 when an existing link matches.
+        if response.status_code in (200, 201):
+            return _normalize_link(_json_dict(response).get("link", "")) or url
         return url
 
 
 class OuoIoPlugin(ShortenerPlugin):
     @classmethod
     def matches(cls, domain: str) -> bool:
-        return "ouo.io" in domain
+        return _host_is(domain, "ouo.io")
 
     async def shorten(self, url: str, api_key: str) -> str:
-        response = await asyncio.to_thread(
-            self.session.get, f"http://ouo.io/api/{api_key}?s={url}",
-            timeout=REQUEST_TIMEOUT_SECONDS,
+        # Ouo has no documented header auth: the key is a path segment.
+        response = await self._request(
+            "GET",
+            f"https://ouo.io/api/{self._quoted_key(api_key)}?s={quote(url, safe='')}",
         )
-        if response.status_code == 200 and response.text:
-            return response.text
+        if response.status_code == 200:
+            return _normalize_link(response.text) or url
         return url
 
 
 class CuttLyPlugin(ShortenerPlugin):
     @classmethod
     def matches(cls, domain: str) -> bool:
-        return "cutt.ly" in domain
+        return _host_is(domain, "cutt.ly")
 
     async def shorten(self, url: str, api_key: str) -> str:
-        response = await asyncio.to_thread(
-            self.session.get, f"http://cutt.ly/api/api.php?key={api_key}&short={url}",
-            timeout=REQUEST_TIMEOUT_SECONDS,
+        response = await self._request(
+            "GET",
+            f"https://cutt.ly/api/api.php?short={quote(url, safe='')}",
+            headers={"X-API-Key": api_key},
         )
         if response.status_code == 200:
-            return response.json()["url"]["shortLink"]
+            payload = _json_dict(response).get("url")
+            if isinstance(payload, dict):
+                status = payload.get("status")
+                if type(status) is int and status == 7:
+                    return _normalize_link(payload.get("shortLink", "")) or url
+                if type(status) is int:
+                    logger.warning(f"CuttLyPlugin returned API status {status}")
+                else:
+                    logger.warning("CuttLyPlugin returned an invalid API status")
         return url
 
 
@@ -149,36 +287,55 @@ class GenericShortenerPlugin(ShortenerPlugin):
 
     async def shorten(self, url: str, api_key: str) -> str:
         # Accept a configured value with or without a scheme.
-        host = self.domain.split("://", 1)[-1].rstrip("/")
-        response = await asyncio.to_thread(
-            self.session.get, f"https://{host}/api?api={api_key}&url={quote(url)}",
-            timeout=REQUEST_TIMEOUT_SECONDS,
+        origin = self._cached_origin if self._cached_origin is not None else _extract_origin(self.domain)
+        if not origin:
+            return url
+        response = await self._request(
+            "GET",
+            f"{origin}/api?api={self._quoted_key(api_key)}&url={quote(url, safe='')}",
         )
         if response.status_code == 200:
-            return response.json().get("shortenedUrl", url)
+            return _normalize_link(_json_dict(response).get("shortenedUrl", "")) or url
         return url
 
 
 class ShortenerSystem:
     def __init__(self):
-        self.session = None
+        self.session: AsyncSession | None = None
         self.plugin: ShortenerPlugin | None = None
         self.ready = False
+        self._closed = False
         self._lock = asyncio.Lock()
+        self._in_flight = 0
+        self._drained = asyncio.Event()
+        self._drained.set()
+        self._close_task: asyncio.Task[None] | None = None
+        # Keyed by API key too: a new account must not reuse the old one's links.
+        self._short_links: TTLCache[tuple[str, str, str], str] = TTLCache(24 * 3600, 4096)
 
     def _get_plugin_class(self, domain: str) -> type[ShortenerPlugin]:
-        for plugin_class in ShortenerPlugin.__subclasses__():
+        # Register new providers here; Generic is the fallback.
+        for plugin_class in (LinkvertisePlugin, BitlyPlugin, OuoIoPlugin, CuttLyPlugin):
             if plugin_class.matches(domain):
                 return plugin_class
-
         return GenericShortenerPlugin
 
+    def begin_close(self) -> None:
+        """Mark closed before any awaited cleanup."""
+        self._closed = True
+        self.ready = False
+        self.plugin = None
+
     async def initialize(self) -> bool:
+        if self._closed:
+            return False
         if self.ready:
             return True
 
-        if not (getattr(Var, "SHORTEN_ENABLED", False) or
-                getattr(Var, "SHORTEN_MEDIA_LINKS", False)):
+        token_links_enabled = getattr(Var, "SHORTEN_TOKEN_LINKS", None)
+        if token_links_enabled is None:
+            token_links_enabled = getattr(Var, "SHORTEN_ENABLED", False)
+        if not (token_links_enabled or getattr(Var, "SHORTEN_MEDIA_LINKS", False)):
             return False
 
         site = getattr(Var, "URL_SHORTENER_SITE", "")
@@ -187,45 +344,131 @@ class ShortenerSystem:
         if not (site and api_key):
             return False
 
-        try:
-            self.session = await asyncio.to_thread(
-                cloudscraper.create_scraper,
-                browser={
-                    'browser': 'chrome',
-                    'platform': 'windows',
-                    'desktop': True,
-                    'mobile': False
-                },
-                delay=1
-            )
-
-            plugin_class = self._get_plugin_class(site)
-            self.plugin = plugin_class()
-            self.plugin.session = self.session
-            self.plugin.domain = site
-            self.ready = True
-            return True
-        except Exception as e:
-            logger.error(f"Failed to initialize ShortenerSystem: {e}", exc_info=True)
-            return False
-
-    async def short_url(self, url: str) -> str:
-        if not self.ready or self.plugin is None:
-            return url
-
         async with self._lock:
+            # Another caller may have initialized or closed while this one waited.
+            if self._closed:
+                return False
+            if self.ready:
+                return True
+
+            session = None
             try:
-                shortened = await self.plugin.shorten(url, Var.URL_SHORTENER_API_KEY)
-                return normalize_short_link(shortened, url)
+                plugin_class = self._get_plugin_class(site)
+                if plugin_class.uses_session:
+                    # Local construction; trust_env=False keeps the API key away from env proxies.
+                    session = AsyncSession(impersonate="chrome", trust_env=False)
+                plugin = plugin_class()
+                plugin.session = session
+                plugin.domain = site
+                if isinstance(plugin, GenericShortenerPlugin):
+                    plugin._cached_origin = _extract_origin(site)
+                plugin._quoted_key(api_key)
+                self.session = session
+                self.plugin = plugin
+                self.ready = True
+                return True
             except Exception as e:
-                logger.error(f"Error shortening URL {url}: {e}", exc_info=True)
-                return url
+                if session is not None:
+                    close_task = asyncio.create_task(session.close())
+                    close_task.add_done_callback(_consume_task_exception)
+                    try:
+                        await asyncio.shield(close_task)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as close_error:
+                        logger.debug(
+                            "Failed to close shortener session after init failure: "
+                            f"{type(close_error).__name__}"
+                        )
+                logger.error(f"Failed to initialize ShortenerSystem: {type(e).__name__}")
+                return False
+
+    async def short_url(self, url: str, *, cached: bool = True) -> str:
+        if self._closed or not self.ready:
+            return url
+        plugin = self.plugin
+        if plugin is None:
+            return url
+        api_key = Var.URL_SHORTENER_API_KEY
+        key = (getattr(plugin, "domain", ""), api_key, url)
+        # A plugin without a session builds links locally, so there is no request to save.
+        cached = cached and plugin.uses_session
+        if cached and (short := self._short_links.get(key, None)) is not None:
+            return short
+
+        self._in_flight += 1
+        self._drained.clear()
+        try:
+            result = await plugin.shorten(url, api_key)
+        except Exception as e:
+            # Provider errors can embed the request URL (and its API key).
+            logger.error(f"Shortener {type(plugin).__name__} failed: {type(e).__name__}")
+            return url
+        finally:
+            self._in_flight -= 1
+            if self._in_flight == 0:
+                self._drained.set()
+        if not isinstance(result, str) or not result:
+            return url
+        if cached and result != url:
+            # Failures fall back to the original URL and are never cached.
+            self._short_links.set(key, result)
+        return result
+
+    async def _close_owned_session(self) -> None:
+        # Drain concurrent requests so session.close() never cancels active handles.
+        await self._drained.wait()
+        async with self._lock:
+            self.ready = False
+            self.plugin = None
+            session = self.session
+        if session is None:
+            return
+        try:
+            await session.close()
+        except Exception as e:
+            logger.error(f"Failed to close shortener session: {type(e).__name__}")
+        async with self._lock:
+            if self.session is session:
+                self.session = None
+
+    def cancel_close(self) -> asyncio.Task[None] | None:
+        """Cancel the shared close task and return it for shutdown draining."""
+        task = self._close_task
+        if task is None or task.done():
+            return None
+        task.cancel()
+        return task
+
+    async def aclose(self) -> None:
+        """Close the owned session once; concurrent callers share the close."""
+        self.begin_close()
+        task = self._close_task
+        if task is None or task.cancelled():
+            task = asyncio.create_task(self._close_owned_session(), name="shortener_close")
+            self._close_task = task
+        await asyncio.shield(task)
 
 
 _system = ShortenerSystem()
 
 
-async def shorten(url: str) -> str:
+async def shorten(url: str, *, cached: bool = True) -> str:
+    """Shorten `url`; `cached=False` always asks the provider."""
+    if _system._closed:
+        return url
     if not _system.ready:
         await _system.initialize()
-    return await _system.short_url(url)
+    return await _system.short_url(url, cached=cached)
+
+
+def begin_close_shortener() -> None:
+    _system.begin_close()
+
+
+async def close_shortener() -> None:
+    await _system.aclose()
+
+
+def cancel_shortener_close() -> asyncio.Task[None] | None:
+    return _system.cancel_close()
