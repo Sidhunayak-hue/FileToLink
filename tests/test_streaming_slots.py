@@ -218,7 +218,7 @@ async def test_canonical_route_behaviours_and_errors(server):
         async with session.get(canonical) as response:
             await response.read()
             assert response.status == 503
-            assert response.headers["Retry-After"] == "2"
+            assert response.headers["Retry-After"] == str(sr.CLIENT_REST_SECONDS)
 
         holder["streamer"] = FakeStreamer("missing_stream_start")
         async with session.get(canonical) as response:
