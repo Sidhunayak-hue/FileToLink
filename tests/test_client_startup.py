@@ -538,3 +538,20 @@ async def test_cancelled_and_failed_secondary_start_closes_open_storage(monkeypa
     assert created[0].storage.close_calls == 1
     assert created[0].storage.conn is None
     assert 1 not in clients_module.cleanup_registry
+
+
+def test_removing_a_client_clears_its_routing_metadata(monkeypatch):
+    client_id = 987654
+    monkeypatch.setitem(clients_module.multi_clients, client_id, object())
+    monkeypatch.setitem(clients_module.work_loads, client_id, 2)
+    monkeypatch.setitem(clients_module.client_keys, client_id, "MULTI_TOKEN_TEST")
+    monkeypatch.setitem(clients_module.client_bot_ids, client_id, 123456)
+    monkeypatch.setattr(clients_module.Var, "MULTI_CLIENT", True)
+
+    clients_module._remove_routing(client_id)
+
+    assert client_id not in clients_module.multi_clients
+    assert client_id not in clients_module.work_loads
+    assert client_id not in clients_module.client_keys
+    assert client_id not in clients_module.client_bot_ids
+    assert clients_module.Var.MULTI_CLIENT is (len(clients_module.multi_clients) > 1)

@@ -50,6 +50,9 @@ async def close_client_storage(client) -> None:
 def _remove_routing(client_id: int) -> None:
     multi_clients.pop(client_id, None)
     work_loads.pop(client_id, None)
+    client_keys.pop(client_id, None)
+    client_bot_ids.pop(client_id, None)
+    Var.MULTI_CLIENT = len(multi_clients) > 1
     # Avoid a module-level import cycle: stream_routes imports this client pool.
     stream_routes = sys.modules.get("Thunder.server.stream_routes")
     forget_client = getattr(stream_routes, "forget_client", None)
