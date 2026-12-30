@@ -182,6 +182,12 @@ def validate_public_hash(public_hash: str) -> str:
 
 def select_optimal_client(excluded: set[int] | None = None) -> tuple[int, ByteStreamer]:
     excluded = excluded or set()
+    total_cap = Var.MAX_CONCURRENT_STREAMS_TOTAL
+    if total_cap > 0 and sum(work_loads.values()) >= total_cap:
+        raise web.HTTPTooManyRequests(
+            text=f"Server is handling the maximum of {total_cap} concurrent streams. Please retry shortly.",
+            headers={**CORS_HEADERS, "Retry-After": str(OVERLOAD_RETRY_AFTER_SECONDS)},
+        )
     now = time.monotonic()
     available_clients = [
         (cid, load) for cid, load in work_loads.items()
