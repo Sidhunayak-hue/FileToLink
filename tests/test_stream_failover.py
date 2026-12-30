@@ -99,8 +99,8 @@ async def test_midstream_recovery_is_bounded_when_all_clients_fail(monkeypatch):
     multi_clients.clear()
     work_loads.clear()
     sr.reset_selection_state()
-    multi_clients.update({0: object(), 1: object()})
-    work_loads.update({0: 0, 1: 0})
+    multi_clients.update({0: object(), 1: object(), 2: object(), 3: object()})
+    work_loads.update({0: 0, 1: 0, 2: 0, 3: 0})
 
     app = web.Application()
     app.add_routes(sr.routes)
