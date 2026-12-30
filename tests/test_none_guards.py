@@ -984,6 +984,7 @@ async def test_throttled_canonical_validation_preserves_existing_record(monkeypa
 
     async def fake_replace(record, *, expected_canonical_message_id=None):
         replaced.append((record, expected_canonical_message_id))
+        return True
 
     async def fake_copy(msg):
         copied.append(msg)
