@@ -58,15 +58,17 @@ async def send_to_storage(operation: Callable[[], Awaitable[Any]]) -> Any:
 
 
 def escape_markdown(text: str, *, code: bool = False, html: bool = True) -> str:
-    """Escape text for wzgram Markdown messages without changing displayed content.
+    """Escape text for a wzgram Markdown message so it is shown as written.
 
-    Pass html=False for text sent with ParseMode.MARKDOWN.
+    `code` is for text inside backticks. Pass `html=False` when the message is sent with
+    ParseMode.MARKDOWN; the default mode reads HTML too.
     """
     if html:
         text = text.replace("&", "&amp;").replace("<", "&lt;")
     if code:
-        return re.sub(r"[\\\\`>]", r"\\\\\\g<0>", text)
-    return re.sub(r"[\\\\`\\[\\]!>]|([*_~|-])(?=\\1)|(?<=([*_~|-]))\\2", r"\\\\\\g<0>", text)
+        return re.sub(r"[\\`>]", r"\\\g<0>", text)
+    # wzgram keeps the backslash before a lone * _ ~ | or -, which is not markup.
+    return re.sub(r"[\\`\[\]!>]|([*_~|-])(?=\1)|(?<=([*_~|-]))\2", r"\\\g<0>", text)
 
 
 def quote_media_name(file_name: str) -> str:
