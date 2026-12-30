@@ -1,5 +1,6 @@
 """HTTP downloads, Range streaming, and player pages."""
 import gzip
+from collections import OrderedDict
 import hashlib
 import hmac
 import re
@@ -133,13 +134,30 @@ CORS_HEADERS = {
 streamers = {}
 CLIENT_REST_SECONDS = 60
 MAX_CLIENT_FAILOVER_ATTEMPTS = 3
+AFFINITY_LOAD_SLACK = 1
+MAX_AFFINITY_ENTRIES = 4096
 client_rest_until: dict[int, float] = {}
+_file_affinity: OrderedDict[int, int] = OrderedDict()
 
 
 def forget_client(client_id: int) -> None:
-    """Drop cached stream state when a Telegram client leaves the pool."""
+    """Drop cached stream and affinity state when a Telegram client leaves the pool."""
     streamers.pop(client_id, None)
     client_rest_until.pop(client_id, None)
+    for message_id in [key for key, value in _file_affinity.items() if value == client_id]:
+        del _file_affinity[message_id]
+
+
+def reset_selection_state() -> None:
+    """Clear transient affinity when the Telegram client pool is rebuilt."""
+    _file_affinity.clear()
+
+
+def _remember_affinity(message_id: int, client_id: int) -> None:
+    _file_affinity[message_id] = client_id
+    _file_affinity.move_to_end(message_id)
+    while len(_file_affinity) > MAX_AFFINITY_ENTRIES:
+        _file_affinity.popitem(last=False)
 
 
 def reset_selection_state() -> None:
@@ -181,7 +199,9 @@ def validate_public_hash(public_hash: str) -> str:
     return secure_hash
 
 
-def select_optimal_client(excluded: set[int] | None = None) -> tuple[int, ByteStreamer]:
+def select_optimal_client(
+    excluded: set[int] | None = None, *, affinity_key: int | None = None
+) -> tuple[int, ByteStreamer]:
     excluded = excluded or set()
     total_cap = Var.MAX_CONCURRENT_STREAMS_TOTAL
     if total_cap > 0 and sum(work_loads.values()) >= total_cap:
@@ -225,7 +245,14 @@ def select_optimal_client(excluded: set[int] | None = None) -> tuple[int, ByteSt
             headers={**CORS_HEADERS, "Retry-After": str(OVERLOAD_RETRY_AFTER_SECONDS)},
         )
 
-    client_id = min(available_clients, key=lambda item: (item[1], item[0]))[0]
+    best_client_id, best_load = min(available_clients, key=lambda item: (item[1], item[0]))
+    client_id = best_client_id
+    if affinity_key is not None:
+        sticky_id = _file_affinity.get(affinity_key)
+        sticky_load = next((load for cid, load in available_clients if cid == sticky_id), None)
+        if sticky_load is not None and sticky_load <= best_load + AFFINITY_LOAD_SLACK:
+            client_id = sticky_id
+        _remember_affinity(affinity_key, client_id)
     return client_id, get_streamer(client_id)
 
 
@@ -725,6 +752,8 @@ async def _deliver_media(
     request: web.Request,
     label: str,
     serve: Callable[[ByteStreamer], Awaitable[web.StreamResponse]],
+    *,
+    affinity_key: int | None = None,
 ) -> web.StreamResponse:
     tried: set[int] = set()
     last_retryable: StreamRetryable | None = None
@@ -732,7 +761,7 @@ async def _deliver_media(
 
     for _attempt in range(max_attempts):
         try:
-            client_id, streamer = select_optimal_client(excluded=tried)
+            client_id, streamer = select_optimal_client(excluded=tried, affinity_key=affinity_key)
         except web.HTTPServiceUnavailable:
             if last_retryable is not None:
                 break
@@ -818,6 +847,7 @@ async def canonical_media_delivery(request: web.Request):
             streamer=streamer,
             media_ref=media_ref,
         ),
+        affinity_key=media_ref,
     )
 
 
@@ -845,4 +875,4 @@ async def media_delivery(request: web.Request):
         logger.debug(f"Client error: {type(e).__name__} - {e}", exc_info=True)
         raise web.HTTPNotFound(text="Resource not found", headers=CORS_HEADERS) from e
 
-    return await _deliver_media(request, "media", serve)
+    return await _deliver_media(request, "media", serve, affinity_key=message_id)
