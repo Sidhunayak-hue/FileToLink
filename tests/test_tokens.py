@@ -15,6 +15,9 @@ OTHER = 556
 @pytest.fixture
 def token_enabled(monkeypatch):
     monkeypatch.setattr(Var, "TOKEN_ENABLED", True, raising=False)
+    from Thunder.utils.rate_limiter import rate_limiter
+
+    rate_limiter.invalidate_auth_cache(USER)
 
 
 @pytest.fixture
@@ -113,6 +116,9 @@ class TestAuthorization:
             return None
 
         monkeypatch.setattr(tokens.db.authorized_users_col, "find_one", missing)
+        from Thunder.utils.rate_limiter import rate_limiter
+
+        rate_limiter.invalidate_auth_cache(USER)
         assert await tokens.allowed(USER) is False
 
 

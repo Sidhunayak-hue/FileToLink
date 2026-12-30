@@ -53,6 +53,8 @@ class RateLimiter:
         self.auth_cache: dict[int, tuple[bool, float]] = {}
         self.auth_cache_ttl_seconds: int = 300
         self.max_auth_cache_size: int = 4096
+        self._auth_invalidation_gen = 0
+        self.max_tracked_keys = 8192
 
         self._initialization_error = False
         self._shutdown = False
@@ -115,7 +117,14 @@ class RateLimiter:
     def is_owner(self, user_id: int) -> bool:
         return user_id == Var.OWNER_ID
 
-    async def is_authorized_user(self, user_id: int) -> bool:
+    def invalidate_auth_cache(self, user_id: int | None = None) -> None:
+        self._auth_invalidation_gen += 1
+        if user_id is None:
+            self.auth_cache.clear()
+        else:
+            self.auth_cache.pop(user_id, None)
+
+    async def lookup_authorized(self, user_id: int) -> bool:
         current_time = time.time()
         if user_id in self.auth_cache:
             is_auth, timestamp = self.auth_cache[user_id]
@@ -124,11 +133,16 @@ class RateLimiter:
                 return is_auth
             self.auth_cache.pop(user_id, None)
 
-        try:
-            authorized_user = await db.authorized_users_col.find_one({"user_id": user_id})
-            is_auth = bool(authorized_user)
+        generation = self._auth_invalidation_gen
+        authorized_user = await db.authorized_users_col.find_one({"user_id": user_id})
+        is_auth = bool(authorized_user)
+        if generation == self._auth_invalidation_gen:
             self._store_auth_cache(user_id, is_auth, current_time)
-            return is_auth
+        return is_auth
+
+    async def is_authorized_user(self, user_id: int) -> bool:
+        try:
+            return await self.lookup_authorized(user_id)
         except Exception as e:
             logger.error(f"Database error checking authorized user {user_id}: {e}")
             return False
@@ -153,6 +167,12 @@ class RateLimiter:
             return 'authorized'
         return 'regular'
 
+    def _drop_stale_users(self, current_time: float) -> None:
+        cutoff = current_time - self.rate_limit_period_seconds
+        for uid, timestamps in list(self.user_requests.items()):
+            if not timestamps or timestamps[-1] <= cutoff:
+                self.user_requests.pop(uid, None)
+
     async def check_limits(self, user_id: int, record: bool = True) -> bool:
         if not self.enabled or self._initialization_error or self.is_owner(user_id):
             return True
@@ -175,6 +195,11 @@ class RateLimiter:
                 return False
 
         if record:
+            if self.max_tracked_keys > 0 and user_id not in self.user_requests:
+                if len(self.user_requests) >= self.max_tracked_keys:
+                    self._drop_stale_users(current_time)
+                    if len(self.user_requests) >= self.max_tracked_keys:
+                        return False
             if self.global_rate_limit_enabled:
                 self.global_requests.append(current_time)
             self.user_requests.setdefault(user_id, deque()).append(current_time)

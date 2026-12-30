@@ -574,3 +574,62 @@ class TestPerUserQueueLimit:
         await limiter.add_to_queue(work, -1001234567890)
         await limiter.add_to_queue(work, -1001234567891)
         assert len(limiter.request_queue) == 2
+
+
+
+async def test_auth_cache_invalidation_refetches_authorization(limiter, monkeypatch):
+    authorized = True
+    calls = 0
+
+    async def fake_find_one(_query):
+        nonlocal calls
+        calls += 1
+        return {"user_id": NON_OWNER_ID} if authorized else None
+
+    monkeypatch.setattr(
+        "Thunder.utils.rate_limiter.db.authorized_users_col.find_one",
+        fake_find_one,
+    )
+    assert await limiter.is_authorized_user(NON_OWNER_ID) is True
+    authorized = False
+    limiter.invalidate_auth_cache(NON_OWNER_ID)
+    assert await limiter.is_authorized_user(NON_OWNER_ID) is False
+    assert calls == 2
+
+
+async def test_inflight_auth_lookup_does_not_restore_invalidated_cache(limiter, monkeypatch):
+    started = asyncio.Event()
+    release = asyncio.Event()
+    authorized = True
+
+    async def fake_find_one(_query):
+        started.set()
+        await release.wait()
+        return {"user_id": NON_OWNER_ID} if authorized else None
+
+    monkeypatch.setattr(
+        "Thunder.utils.rate_limiter.db.authorized_users_col.find_one",
+        fake_find_one,
+    )
+    task = asyncio.create_task(limiter.is_authorized_user(NON_OWNER_ID))
+    await started.wait()
+    limiter.invalidate_auth_cache(NON_OWNER_ID)
+    authorized = False
+    release.set()
+    assert await task is True
+    assert NON_OWNER_ID not in limiter.auth_cache
+    assert await limiter.is_authorized_user(NON_OWNER_ID) is False
+
+
+async def test_rate_limit_tracking_is_bounded_and_reclaims_stale_users(limiter, monkeypatch):
+    import Thunder.utils.rate_limiter as module
+
+    limiter.max_tracked_keys = 2
+    now = 1000.0
+    monkeypatch.setattr(module.time, "time", lambda: now)
+    assert await limiter.check_limits(101) is True
+    assert await limiter.check_limits(102) is True
+    assert await limiter.check_limits(103) is False
+    now += limiter.rate_limit_period_seconds + 1
+    assert await limiter.check_limits(103) is True
+    assert set(limiter.user_requests) == {103}

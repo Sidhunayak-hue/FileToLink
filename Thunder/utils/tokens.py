@@ -31,11 +31,7 @@ async def check(user_id: int) -> bool:
             logger.debug("Owner access granted")
             return True
         current_time = _utcnow()
-        auth_result = await db.authorized_users_col.find_one(
-            {"user_id": user_id},
-            {"_id": 1}
-        )
-        if auth_result:
+        if await allowed(user_id):
             return True
         token_result = await db.token_col.find_one(
             {"user_id": user_id, "expires_at": {"$gt": current_time}, "activated": True},
@@ -102,11 +98,9 @@ async def generate(user_id: int) -> str:
 
 async def allowed(user_id: int) -> bool:
     try:
-        result = await db.authorized_users_col.find_one(
-            {"user_id": user_id},
-            {"_id": 1}
-        )
-        return bool(result)
+        from Thunder.utils.rate_limiter import rate_limiter
+
+        return await rate_limiter.lookup_authorized(user_id)
     except Exception as e:
         logger.error(f"Error in allowed for user {user_id}: {e}", exc_info=True)
         raise
@@ -118,11 +112,17 @@ async def authorize(user_id: int, authorized_by: int) -> bool:
             "authorized_by": authorized_by,
             "authorized_at": _utcnow()
         }
-        await db.authorized_users_col.update_one(
-            {"user_id": user_id},
-            {"$set": auth_data},
-            upsert=True
-        )
+        from Thunder.utils.rate_limiter import rate_limiter
+
+        try:
+            await db.authorized_users_col.update_one(
+                {"user_id": user_id},
+                {"$set": auth_data},
+                upsert=True
+            )
+        finally:
+            # A timed-out write may still have been applied.
+            rate_limiter.invalidate_auth_cache(user_id)
         return True
     except Exception as e:
         logger.error(f"Error in authorize for user {user_id}: {e}", exc_info=True)
@@ -130,7 +130,12 @@ async def authorize(user_id: int, authorized_by: int) -> bool:
 
 async def deauthorize(user_id: int) -> bool:
     try:
-        result = await db.authorized_users_col.delete_one({"user_id": user_id})
+        from Thunder.utils.rate_limiter import rate_limiter
+
+        try:
+            result = await db.authorized_users_col.delete_one({"user_id": user_id})
+        finally:
+            rate_limiter.invalidate_auth_cache(user_id)
         return result.deleted_count > 0
     except Exception as e:
         logger.error(f"Error in deauthorize for user {user_id}: {e}", exc_info=True)
