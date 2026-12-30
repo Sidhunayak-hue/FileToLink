@@ -378,6 +378,11 @@ class Database:
         except Exception as e:
             logger.error(f"Error deleting restart message {message_id}: {e}", exc_info=True)
 
+    async def is_user_authorized_strict(self, user_id: int) -> bool:
+        """Check authorization without converting a database outage into a denial."""
+        user = await self.authorized_users_col.find_one({"user_id": user_id}, {"_id": 1})
+        return bool(user)
+
     async def is_user_authorized(self, user_id: int) -> bool:
         try:
             user = await self.authorized_users_col.find_one({'user_id': user_id}, {'_id': 1})
