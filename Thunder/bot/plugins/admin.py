@@ -27,6 +27,7 @@ from Thunder.utils.database import db
 from Thunder.utils.flood_wait import with_flood_retry
 from Thunder.utils.human_readable import humanbytes
 from Thunder.utils.logger import LOG_FILE, listener, logger
+from Thunder.utils.restart import request_restart
 from Thunder.utils.messages import (
     MSG_ADMIN_AUTH_LIST_HEADER,
     MSG_ADMIN_NO_BAN_REASON,
@@ -387,12 +388,9 @@ async def restart_bot(client: Client, message: Message):
     msg = await reply(message, text=MSG_RESTARTING)
     await db.add_restart_message(msg.id, chat.id)
 
-    try:
-        _exec_restart()
-    except OSError as e:
-        if getattr(listener, "_thread", None) is None:
-            listener.start()
-        logger.error(f"Could not restart the bot: {e}", exc_info=True)
+    if not request_restart():
+        await db.delete_restart_message(msg.id)
+        logger.error("Could not restart the bot: no running service to stop")
         await reply(message, text=MSG_ERROR_GENERIC)
 
 

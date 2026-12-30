@@ -67,6 +67,7 @@ try:
     from Thunder.utils.logger import logger
     from Thunder.utils.messages import MSG_ADMIN_RESTART_DONE
     from Thunder.utils.rate_limiter import rate_limiter, request_executor
+    from Thunder.utils.restart import arm as arm_restart, cancel_restart, exec_restart, restart_requested
     from Thunder.utils.shortener import (
         begin_close_shortener,
         cancel_shortener_close,
@@ -437,6 +438,7 @@ async def start_services():
     try:
         return await _start_services(resources)
     finally:
+        arm_restart(None)
         await cleanup_services(resources)
 
 
@@ -642,6 +644,12 @@ def _cancel_and_drain(task) -> None:
             break
 
 
+def _stop_for_restart(task: asyncio.Task) -> None:
+    """Cancel the main service task so normal cleanup runs before process replacement."""
+    if task is not None and not task.done():
+        LOOP.call_soon_threadsafe(task.cancel)
+
+
 def _install_sigterm_handler(loop: asyncio.AbstractEventLoop, task: asyncio.Task):
     """Cancel the main task once on SIGTERM so cleanup runs within container grace time."""
     if not hasattr(signal, "SIGTERM") or task is None:
@@ -655,6 +663,7 @@ def _install_sigterm_handler(loop: asyncio.AbstractEventLoop, task: asyncio.Task
         if not triggered and not task.done():
             triggered = True
             _SIGTERM_RECEIVED = True
+            cancel_restart()
             loop.call_soon_threadsafe(task.cancel)
 
     signal.signal(signal.SIGTERM, _handle_sigterm)
@@ -667,11 +676,13 @@ if __name__ == "__main__":
     try:
         main_task = LOOP.create_task(start_services())
         previous_sigterm = _install_sigterm_handler(LOOP, main_task)
+        arm_restart(partial(_stop_for_restart, main_task))
         LOOP.run_until_complete(main_task)
     except asyncio.CancelledError:
         if _SIGTERM_RECEIVED:
             print("   ▶ Bot stopped on SIGTERM.")
     except KeyboardInterrupt:
+        cancel_restart()
         _cancel_and_drain(main_task)
         print("╔═══════════════════════════════════════════════════════════╗")
         print("║                   Bot stopped by user (CTRL+C)            ║")
@@ -693,3 +704,7 @@ if __name__ == "__main__":
             LOOP.close()
         except (Exception, KeyboardInterrupt):
             pass
+
+    if restart_requested():
+        print("   ▶ Restarting after graceful shutdown...", flush=True)
+        exec_restart()
