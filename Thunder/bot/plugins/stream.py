@@ -585,3 +585,100 @@ def _chunk_batch_links(urls: list[str], prefix: str = "", limit: int = 4096) -> 
     return chunks
 
 
+async def process_batch(
+    bot: Client,
+    msg: Message,
+    start_id: int,
+    count: int,
+    status_msg: Message,
+    shortener_val: bool,
+    notification_msg: Message | None = None
+):
+    chat = msg.chat
+    if chat is None or chat.id is None:
+        logger.error(f"Message {msg.id} has no chat ID. Skipping.")
+        if status_msg:
+            await safe_delete_message(status_msg)
+        return
+    chat_id = chat.id
+    processed = 0
+    failed = 0
+    links_list: list[str] = []
+    total_batches = (count + BATCH_SIZE - 1) // BATCH_SIZE
+    for batch_start in range(0, count, BATCH_SIZE):
+        batch_size = min(BATCH_SIZE, count - batch_start)
+        batch_ids = list(range(start_id + batch_start, start_id + batch_start + batch_size))
+        await safe_edit_message(
+            status_msg,
+            MSG_PROCESSING_BATCH.format(
+                batch_number=(batch_start // BATCH_SIZE) + 1,
+                total_batches=total_batches,
+                file_count=batch_size,
+            ),
+        )
+        try:
+            fetch_deadline = Deadline(Var.OPERATION_SETUP_DEADLINE)
+            messages = await with_flood_retry(
+                partial(fetch_messages, bot, chat_id, batch_ids, deadline=fetch_deadline),
+                deadline=fetch_deadline,
+            )
+            missing = max(0, len(batch_ids) - len(messages))
+            failed += missing
+        except Exception as e:
+            logger.error(f"Error getting messages in batch: {e}", exc_info=True)
+            messages = []
+            failed += len(batch_ids)
+        for m in messages:
+            if get_media(m):
+                links = await process_single(bot, msg, m, None, shortener_val, deliver=False)
+                if links:
+                    links_list.append(links['online_link'])
+                    processed += 1
+                else:
+                    failed += 1
+            else:
+                failed += 1
+    send_dm = chat.type != enums.ChatType.PRIVATE and msg.from_user is not None
+    dm_prefix = (
+        _fit_batch_dm_prefix(chat.title or "the chat", links_list)
+        if send_dm
+        else ""
+    )
+    chunks = _chunk_batch_links(links_list, prefix=dm_prefix)
+    dm_failed_notified = False
+    for index, chunk in enumerate(chunks):
+        escaped_chunk = "\n".join(html.escape(item) for item in chunk)
+        chunk_text = MSG_BATCH_LINKS_READY.format(count=len(chunk)) + f"\n\n<code>{escaped_chunk}</code>"
+        await with_flood_retry(partial(
+            msg.reply_text,
+            chunk_text,
+            disable_web_page_preview=True,
+            parse_mode=enums.ParseMode.HTML,
+        ))
+        if send_dm and msg.from_user:
+            user_id = msg.from_user.id
+            try:
+                await with_flood_retry(partial(
+                    bot.send_message,
+                    chat_id=user_id,
+                    text=dm_prefix + chunk_text,
+                    disable_web_page_preview=True,
+                    parse_mode=enums.ParseMode.HTML,
+                ))
+            except Exception as e:
+                logger.error(f"Error sending DM in batch: {e}", exc_info=True)
+                if not dm_failed_notified:
+                    dm_failed_notified = True
+                    await reply_user_err(msg, MSG_ERROR_DM_FAILED)
+        if index + 1 < len(chunks):
+            await asyncio.sleep(MESSAGE_DELAY)
+    await safe_edit_message(
+        status_msg,
+        MSG_PROCESSING_RESULT.format(
+            processed=processed,
+            total=count,
+            failed=failed
+        ),
+    )
+    if notification_msg:
+        await safe_delete_message(notification_msg)
