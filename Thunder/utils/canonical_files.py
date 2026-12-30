@@ -499,7 +499,7 @@ async def _maintain_ingest_claim(
     owner_token: str,
     ttl_seconds: int,
     confirmed_at: float,
-) -> AsyncGenerator[Callable[[], Awaitable[bool]], None]:
+) -> AsyncGenerator[Callable[[], Awaitable[bool]]]:
     """Renew a distributed ingest claim until the protected upload finishes."""
     stop = asyncio.Event()
     lost = asyncio.Event()
