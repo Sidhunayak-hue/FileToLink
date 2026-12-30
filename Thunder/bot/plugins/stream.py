@@ -5,6 +5,7 @@ replies with the direct download and streaming links.
 """
 
 import asyncio
+import html
 import secrets
 from functools import partial
 from typing import Any
@@ -490,6 +491,56 @@ async def process_single(
         return None
 
 
+def _utf16_len(value: str) -> int:
+    """Telegram message lengths are measured in UTF-16 code units."""
+    return len(value.encode("utf-16-le")) // 2
+
+
+def _fit_batch_dm_prefix(chat_title: str, urls: list[str], limit: int = 4096) -> str:
+    full_prefix = MSG_DM_BATCH_PREFIX.format(chat_title=html.escape(chat_title)) + "\n"
+    header = MSG_BATCH_LINKS_READY.format(count=1)
+    max_entry = max(
+        (_utf16_len(f"{header}\n\n<code>{html.escape(url)}</code>") for url in urls),
+        default=_utf16_len(header),
+    )
+    budget = limit - max_entry
+    if _utf16_len(full_prefix) <= budget:
+        return full_prefix
+    empty_prefix = MSG_DM_BATCH_PREFIX.format(chat_title="") + "\n"
+    best = empty_prefix if _utf16_len(empty_prefix) <= budget else ""
+    lo, hi = 0, len(chat_title)
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        title = f"{chat_title[:mid]}..." if mid < len(chat_title) else chat_title
+        candidate = MSG_DM_BATCH_PREFIX.format(chat_title=html.escape(title)) + "\n"
+        if _utf16_len(candidate) <= budget:
+            best = candidate
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return best
+
+
+def _chunk_batch_links(urls: list[str], prefix: str = "", limit: int = 4096) -> list[list[str]]:
+    chunks: list[list[str]] = []
+    current: list[str] = []
+    for url in urls:
+        candidate = [*current, url]
+        header = MSG_BATCH_LINKS_READY.format(count=len(candidate))
+        escaped = "\n".join(html.escape(item) for item in candidate)
+        rendered = f"{prefix}{header}\n\n<code>{escaped}</code>"
+        if current and (
+            len(candidate) > LINK_CHUNK_SIZE or _utf16_len(rendered) > limit
+        ):
+            chunks.append(current)
+            current = [url]
+        else:
+            current = candidate
+    if current:
+        chunks.append(current)
+    return chunks
+
+
 async def process_batch(
     bot: Client,
     msg: Message,
@@ -550,9 +601,16 @@ async def process_batch(
                 ))
             except MessageNotModified:
                 pass
-    for i in range(0, len(links_list), LINK_CHUNK_SIZE):
-        chunk = links_list[i:i+LINK_CHUNK_SIZE]
-        chunk_text = MSG_BATCH_LINKS_READY.format(count=len(chunk)) + f"\n\n<code>{chr(10).join(chunk)}</code>"
+    send_dm = chat.type != enums.ChatType.PRIVATE and msg.from_user is not None
+    dm_prefix = (
+        _fit_batch_dm_prefix(chat.title or "the chat", links_list)
+        if send_dm else ""
+    )
+    chunks = _chunk_batch_links(links_list, prefix=dm_prefix)
+    dm_failed_notified = False
+    for index, chunk in enumerate(chunks):
+        escaped_chunk = "\n".join(html.escape(item) for item in chunk)
+        chunk_text = MSG_BATCH_LINKS_READY.format(count=len(chunk)) + f"\n\n<code>{escaped_chunk}</code>"
         await with_flood_retry(partial(
             msg.reply_text,
             chunk_text,
@@ -560,20 +618,21 @@ async def process_batch(
             disable_web_page_preview=True,
             parse_mode=enums.ParseMode.HTML,
         ))
-        if chat.type != enums.ChatType.PRIVATE and msg.from_user:
-            user_id = msg.from_user.id
+        if send_dm and msg.from_user:
             try:
                 await with_flood_retry(partial(
                     bot.send_message,
-                    chat_id=user_id,
-                    text=MSG_DM_BATCH_PREFIX.format(chat_title=chat.title or "the chat") + "\n" + chunk_text,
+                    chat_id=msg.from_user.id,
+                    text=dm_prefix + chunk_text,
                     disable_web_page_preview=True,
                     parse_mode=enums.ParseMode.HTML,
                 ))
             except Exception as e:
                 logger.error(f"Error sending DM in batch: {e}", exc_info=True)
-                await reply_user_err(msg, MSG_ERROR_DM_FAILED)
-        if i + LINK_CHUNK_SIZE < len(links_list):
+                if not dm_failed_notified:
+                    dm_failed_notified = True
+                    await reply_user_err(msg, MSG_ERROR_DM_FAILED)
+        if index + 1 < len(chunks):
             await asyncio.sleep(MESSAGE_DELAY)
     await safe_edit_message(
         status_msg,
