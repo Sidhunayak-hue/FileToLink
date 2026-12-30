@@ -90,7 +90,7 @@ async def test_a_failed_log_entry_does_not_fail_a_finished_link(pipeline):
 
 async def test_a_failed_log_entry_does_not_drop_a_batch_link(pipeline):
     """Regression: the link was missing from the batch and counted as failed."""
-    links = await process(make_message(), original_request_msg=make_message())
+    links = await process(make_message(), original_request_msg=make_message(), deliver=False)
     assert links is not None
     assert links["online_link"]
 
@@ -134,19 +134,19 @@ async def test_link_on_a_poll_says_there_is_no_file(monkeypatch):
 
 
 async def test_a_batch_edits_its_status_once_per_step(monkeypatch):
-    """Regression: each batch reports progress and the final result."""
-    async def fetch(_chat_id, ids):
-        return [make_message(id=i, media="document", document=object()) for i in ids]
+    """Regression: each batch start and the final result update the status."""
+    async def fetch(_bot, _chat_id, ids, **_kwargs):
+        return [make_message(id=i, document=object()) for i in ids]
 
     async def single(*_args, **_kwargs):
         return {"online_link": "https://example.invalid/x"}
 
-    bot = cast(Client, SimpleNamespace(get_messages=fetch))
+    monkeypatch.setattr(stream, "fetch_messages", fetch)
     monkeypatch.setattr(stream, "process_single", single)
     status = make_message()
     await stream.process_batch(
-        bot, cast(Message, make_message()), 1, 20, cast(Message, status), False)
-    assert len(status.edits) == 5, "two batch starts, two progress updates, and the result"
+        cast(Client, None), cast(Message, make_message()), 1, 20, cast(Message, status), False)
+    assert len(status.edits) == 3, "two batch starts and the final result"
 
 
 NAMES = [
@@ -228,7 +228,7 @@ async def test_parallel_sends_all_survive_a_busy_storage_channel(monkeypatch):
     assert len(sent) == 12
 
 
-@pytest.mark.parametrize(("refusals", "stored"), [(1, True), (2, False)])
+@pytest.mark.parametrize(("refusals", "stored"), [(2, True), (3, True), (4, False)])
 async def test_an_upload_outlasts_repeated_flood_waits(monkeypatch, refusals, stored):
     """Regression: a second flood wait in a row cost the user their links."""
     waits, calls = [], []
@@ -245,7 +245,7 @@ async def test_an_upload_outlasts_repeated_flood_waits(monkeypatch, refusals, st
     monkeypatch.setattr(flood_wait.asyncio, "sleep", sleep)
     result = await stream.fwd_media(cast(Message, make_message(copy=copy)))
     assert (result is not None) is stored
-    assert waits == [60] * min(refusals, 1)
+    assert waits == [60] * min(refusals, 3)
 
 
 async def test_the_group_name_in_a_dm_is_shown_as_written():
