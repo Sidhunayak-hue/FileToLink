@@ -27,7 +27,6 @@ from Thunder.utils.database import db
 from Thunder.utils.flood_wait import with_flood_retry
 from Thunder.utils.human_readable import humanbytes
 from Thunder.utils.logger import LOG_FILE, listener, logger
-from Thunder.utils.restart import request_restart
 from Thunder.utils.messages import (
     MSG_ADMIN_AUTH_LIST_HEADER,
     MSG_ADMIN_NO_BAN_REASON,
@@ -85,6 +84,7 @@ from Thunder.utils.tokens import authorize, deauthorize, list_allowed
 from Thunder.vars import Var
 
 owner_filter = filters.private & filters.user(Var.OWNER_ID)
+from Thunder.utils.restart import request_restart
 
 _MARKDOWN_ESCAPE_TRANS = str.maketrans({
     "\\": "\\\\",
