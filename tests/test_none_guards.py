@@ -1082,6 +1082,7 @@ async def test_confirmed_stale_canonical_record_still_replaces_record(monkeypatc
     async def fake_replace(record, *, expected_canonical_message_id=None):
         assert expected_canonical_message_id == 77
         replaced.append(record)
+        return True
 
     new_stored = SimpleNamespace(
         id=88,
