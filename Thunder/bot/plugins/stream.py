@@ -617,7 +617,7 @@ async def process_batch(
             ),
         )
         try:
-            fetch_deadline = Deadline(Var.OPERATION_SETUP_DEADLINE)
+            fetch_deadline = Deadline(getattr(Var, "OPERATION_SETUP_DEADLINE", 360))
             messages = await with_flood_retry(
                 partial(fetch_messages, bot, chat_id, batch_ids, deadline=fetch_deadline),
                 deadline=fetch_deadline,
