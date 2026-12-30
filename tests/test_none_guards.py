@@ -278,6 +278,7 @@ async def test_log_newusr_replaces_missing_first_name(monkeypatch):
     monkeypatch.setattr(bot_utils, "db", FakeDB())
     monkeypatch.setattr(Var, "BIN_CHANNEL", -100999)
     await bot_utils.log_newusr(as_client(cli), 42, None)
+    await bot_utils.drain_background_tasks()
     assert len(cli.sent) == 1
     assert "None" not in cli.sent[0]["text"]
     assert "Unknown" in cli.sent[0]["text"]
