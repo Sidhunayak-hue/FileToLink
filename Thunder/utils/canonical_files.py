@@ -304,8 +304,10 @@ async def _fetch_canonical_message(record: dict[str, Any]) -> Message | None:
         return None
 
     try:
+        deadline = Deadline(Var.OPERATION_SETUP_DEADLINE)
         message = await with_flood_retry(
-            lambda: fetch_message(StreamBot, int(Var.BIN_CHANNEL), int(canonical_message_id))
+            lambda: fetch_message(StreamBot, int(Var.BIN_CHANNEL), int(canonical_message_id)),
+            deadline=deadline,
         )
     except Exception as e:
         logger.warning(
@@ -334,9 +336,10 @@ async def _get_reusable_canonical_record(
 
     try:
         is_valid = await _is_canonical_record_valid(existing, file_unique_id)
-    except FLOOD_WAIT_ERRORS as e:
+    except (*FLOOD_WAIT_ERRORS, TimeoutError, InternalServerError, ServiceUnavailable, OSError) as e:
+        # Validation could not finish, so the existing BIN message is unconfirmed.
         logger.warning(
-            f"Canonical validation throttled for {file_unique_id}; preserving existing record: {e}",
+            f"Canonical validation could not finish for {file_unique_id}: {type(e).__name__}",
         )
         return None, None, True
     except Exception as e:
@@ -347,7 +350,7 @@ async def _get_reusable_canonical_record(
         is_valid = False
 
     if is_valid:
-        return existing, None, False
+        return _remember(existing), None, False
 
     _forget(existing)
     return None, existing, False
@@ -372,11 +375,78 @@ async def _wait_for_other_worker_canonical_record(file_unique_id: str) -> dict[s
     return None
 
 
+async def _safe_competing_record(file_unique_id: str) -> dict[str, Any] | None:
+    """A failed competing-record lookup must not cost an already-uploaded copy."""
+    try:
+        return await _wait_for_other_worker_canonical_record(file_unique_id)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        logger.warning(
+            f"Could not look up a competing canonical record for {file_unique_id}: "
+            f"{type(e).__name__}"
+        )
+        return None
+
+
+async def _recover_ambiguous_write(
+    file_unique_id: str,
+    stored_message: Message | None,
+    previous_record: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any] | None, Message | None, bool] | None:
+    """Resolve an uncertain DB write without deleting a possibly canonical copy."""
+    try:
+        existing = await db.get_file_by_unique_id(
+            file_unique_id, primary=True, raise_on_error=True
+        )
+    except Exception as e:
+        logger.error(
+            f"Could not verify canonical write for {file_unique_id}: {type(e).__name__}"
+        )
+        return None
+    if not existing:
+        return None
+    if stored_message is not None and existing.get("canonical_message_id") == stored_message.id:
+        _remember(existing)
+        return existing, None, False
+    if (
+        previous_record is not None
+        and existing.get("canonical_message_id") == previous_record.get("canonical_message_id")
+    ):
+        # The replacement did not commit; retain the new copy for direct linking.
+        return None, stored_message, False
+    try:
+        still_valid = await _is_canonical_record_valid(existing, file_unique_id)
+    except Exception as e:
+        logger.error(
+            f"Could not validate the other canonical record for {file_unique_id}: "
+            f"{type(e).__name__}"
+        )
+        return None
+    if not still_valid:
+        logger.warning(f"Other canonical record for {file_unique_id} is stale; keeping our copy")
+        return None
+    _remember(existing)
+    # An ambiguous insert is not a compare-and-swap, so keep our copy.
+    return existing, stored_message, previous_record is not None
+
+
+async def _delete_stored_message(message: Message) -> None:
+    try:
+        await with_flood_retry(message.delete)
+    except Exception as e:
+        logger.warning(
+            f"Failed to delete stored message {message.id} in BIN_CHANNEL: {e}",
+            exc_info=True,
+        )
+
+
 def _merge_replacement_record(
     existing: dict[str, Any],
     refreshed: dict[str, Any]
 ) -> dict[str, Any]:
     refreshed["created_at"] = existing.get("created_at", refreshed["created_at"])
+    refreshed["updated_at"] = _next_updated_at(existing.get("updated_at"))
     refreshed["seen_count"] = int(existing.get("seen_count", 0)) + 1
     refreshed["reuse_count"] = int(existing.get("reuse_count", 0))
     refreshed["first_source_chat_id"] = existing.get(
@@ -417,21 +487,67 @@ async def file_ingest_lock(file_unique_id: str):
                 _upload_lock_counts[file_unique_id] = remaining
 
 
-async def _keep_ingest_claim_alive(file_unique_id: str, claim_token: str) -> None:
-    interval = max(1.0, _INGEST_CLAIM_TTL_SECONDS / 3)
-    while True:
-        await asyncio.sleep(interval)
-        try:
-            renewed = await db.renew_file_ingest_claim(
-                file_unique_id,
-                claim_token,
-                ttl_seconds=_INGEST_CLAIM_TTL_SECONDS,
-            )
-            if not renewed:
-                logger.warning(f"Canonical ingest lease ownership was lost for {file_unique_id}")
+@asynccontextmanager
+async def _maintain_ingest_claim(
+    file_unique_id: str,
+    owner_token: str,
+    ttl_seconds: int,
+    confirmed_at: float,
+) -> AsyncGenerator[Callable[[], Awaitable[bool]], None]:
+    """Renew a distributed ingest claim until the protected upload finishes."""
+    stop = asyncio.Event()
+    lost = asyncio.Event()
+    renew_lock = asyncio.Lock()
+    interval = max(ttl_seconds / 3, 0.001)
+    loop = asyncio.get_running_loop()
+
+    async def renew() -> bool:
+        nonlocal confirmed_at
+        async with renew_lock:
+            if lost.is_set():
+                return False
+            started = loop.time()
+            if started - confirmed_at < interval:
+                return True
+            try:
+                still_owned = await db.renew_file_ingest_claim(
+                    file_unique_id, owner_token, ttl_seconds=ttl_seconds
+                )
+            except Exception as e:
+                logger.error(
+                    f"Error maintaining ingest claim for {file_unique_id}: {type(e).__name__}"
+                )
+                still_owned = False
+            if still_owned:
+                confirmed_at = started
+            else:
+                lost.set()
+            return still_owned
+
+    async def renew_loop() -> None:
+        while True:
+            try:
+                stopped = await asyncio.wait_for(stop.wait(), timeout=interval)
+            except TimeoutError:
+                stopped = False
+            if stopped:
                 return
-        except Exception as e:
-            logger.warning(f"Could not renew canonical ingest lease for {file_unique_id}: {e}")
+            if not await renew():
+                return
+
+    task = asyncio.create_task(renew_loop(), name="ingest_claim_renewal")
+    try:
+        yield renew
+    finally:
+        stop.set()
+        cancelled = False
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                cancelled = True
+        if cancelled:
+            raise asyncio.CancelledError
 
 
 async def get_or_create_canonical_file(
