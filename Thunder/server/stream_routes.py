@@ -137,6 +137,7 @@ MAX_CLIENT_FAILOVER_ATTEMPTS = 3
 AFFINITY_LOAD_SLACK = 1
 MAX_AFFINITY_ENTRIES = 4096
 STREAM_CLIENT_STALL_TIMEOUT_SECONDS = 15
+MAX_MIDSTREAM_RECOVERIES = 2
 client_rest_until: dict[int, float] = {}
 _file_affinity: OrderedDict[int, int] = OrderedDict()
 
@@ -575,7 +576,7 @@ async def _serve_media_response(
                     raise
                 await _close_stream_safely(stream)
                 last_error = stream_error
-                while True:
+                for _recovery_attempt in range(MAX_MIDSTREAM_RECOVERIES):
                     try:
                         switched = lease.switch()
                     except web.HTTPException:
@@ -623,6 +624,9 @@ async def _serve_media_response(
                         f"after {bytes_sent} bytes"
                     )
                     break
+                else:
+                    response.force_close()
+                    raise last_error
                 continue
 
             if bytes_to_skip > 0:
