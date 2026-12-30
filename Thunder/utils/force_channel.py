@@ -4,7 +4,7 @@ Answers with a join button and a re-check callback when membership is missing.
 """
 
 
-from pyrogram import Client, enums
+from pyrogram import Client
 from pyrogram.enums import ChatMemberStatus
 from pyrogram.errors import UserNotParticipant
 from pyrogram.types import Chat, InlineKeyboardButton, InlineKeyboardMarkup, Message
