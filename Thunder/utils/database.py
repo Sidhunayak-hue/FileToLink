@@ -3,19 +3,37 @@
 import asyncio
 import datetime
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 from pymongo import AsyncMongoClient, WriteConcern
+
 from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.errors import ConfigurationError, DuplicateKeyError, InvalidURI
 
 from Thunder.utils.config_values import ConfigError
 from Thunder.utils.logger import logger
+from Thunder.utils.timeouts import DB_OPERATION_TIMEOUT_SECONDS, db_timeout
+from Thunder.utils.ttl_cache import MISSING, TTLCache
 from Thunder.vars import Var
 
 PREFLIGHT_COLLECTION = "_preflight"
+BAN_CACHE_TTL_SECONDS = 60
+BAN_CACHE_MAX_ITEMS = 4096
+
+
+def _uri_has_timeout_ms(uri: str) -> bool:
+    """Respect an explicit MongoDB URI timeout instead of overriding it."""
+    try:
+        options = parse_qs(urlsplit(uri).query)
+    except ValueError:
+        return False
+    return any(key.lower() == "timeoutms" for key in options)
+
 
 class Database:
     def __init__(self, uri: str, database_name: str, *args, **kwargs):
+        if not _uri_has_timeout_ms(uri):
+            kwargs.setdefault("timeoutMS", int(DB_OPERATION_TIMEOUT_SECONDS * 1000))
         kwargs.setdefault("serverSelectionTimeoutMS", 10000)
         kwargs.setdefault("connectTimeoutMS", 20000)
         try:
@@ -35,6 +53,32 @@ class Database:
         self.restart_message_col: AsyncCollection = self.db.restart_message
         self.files_col: AsyncCollection = self.db.files
         self.file_ingest_locks_col: AsyncCollection = self.db.file_ingest_locks
+        self._ban_cache: TTLCache[int, dict[str, Any] | None] = TTLCache(
+            BAN_CACHE_TTL_SECONDS, BAN_CACHE_MAX_ITEMS
+        )
+        self._ban_generation = 0
+
+    def invalidate_ban_cache(self, target_id: int) -> None:
+        """Invalidate a local ban result immediately after a ban/unban write."""
+        self._ban_generation += 1
+        self._ban_cache.pop(target_id)
+
+    async def _find_ban(
+        self, collection: AsyncCollection, field: str, target_id: int
+    ) -> dict[str, Any] | None:
+        cached = self._ban_cache.get(target_id, MISSING)
+        if cached is not MISSING:
+            return cached
+        generation = self._ban_generation
+        try:
+            record = await collection.find_one({field: target_id})
+        except Exception as e:
+            # Never cache a failed lookup as an unbanned result.
+            logger.error(f"Error checking ban for {field} {target_id}: {e}", exc_info=True)
+            return None
+        if generation == self._ban_generation:
+            self._ban_cache.set(target_id, record)
+        return record
 
     async def _deduplicate_users(self) -> None:
         pipeline = [
@@ -88,11 +132,12 @@ class Database:
             write_concern=WriteConcern(w=1)
         )
         marker = {"_id": "preflight"}
-        await collection.replace_one(marker, {"_id": "preflight"}, upsert=True)
-        try:
-            await collection.drop()
-        except Exception as e:
-            logger.debug(f"Could not drop {PREFLIGHT_COLLECTION}: {e}")
+        with db_timeout():
+            await collection.replace_one(marker, {"_id": "preflight"}, upsert=True)
+            try:
+                await collection.drop()
+            except Exception as e:
+                logger.debug(f"Could not drop {PREFLIGHT_COLLECTION}: {e}")
 
     def new_user(self, user_id: int) -> dict:
         try:
@@ -196,11 +241,14 @@ class Database:
                 "banned_by": banned_by,
                 "reason": reason
             }
-            await self.banned_users_col.update_one(
-                {"user_id": user_id},
-                {"$set": ban_data},
-                upsert=True
-            )
+            try:
+                await self.banned_users_col.update_one(
+                    {"user_id": user_id},
+                    {"$set": ban_data},
+                    upsert=True
+                )
+            finally:
+                self.invalidate_ban_cache(user_id)
             logger.debug(f"Added/Updated banned user {user_id}. Reason: {reason}")
         except Exception as e:
             logger.error(f"Error in add_banned_user for user {user_id}: {e}", exc_info=True)
@@ -208,7 +256,10 @@ class Database:
 
     async def remove_banned_user(self, user_id: int) -> bool:
         try:
-            result = await self.banned_users_col.delete_one({"user_id": user_id})
+            try:
+                result = await self.banned_users_col.delete_one({"user_id": user_id})
+            finally:
+                self.invalidate_ban_cache(user_id)
             if result.deleted_count > 0:
                 logger.debug(f"Removed banned user {user_id}.")
                 return True
@@ -218,11 +269,7 @@ class Database:
             return False
 
     async def is_user_banned(self, user_id: int) -> dict[str, Any] | None:
-        try:
-            return await self.banned_users_col.find_one({"user_id": user_id})
-        except Exception as e:
-            logger.error(f"Error in is_user_banned for user {user_id}: {e}", exc_info=True)
-            return None
+        return await self._find_ban(self.banned_users_col, "user_id", user_id)
 
     async def add_banned_channel(
         self, channel_id: int, banned_by: int | None = None,
@@ -235,11 +282,14 @@ class Database:
                 "banned_by": banned_by,
                 "reason": reason
             }
-            await self.banned_channels_col.update_one(
-                {"channel_id": channel_id},
-                {"$set": ban_data},
-                upsert=True
-            )
+            try:
+                await self.banned_channels_col.update_one(
+                    {"channel_id": channel_id},
+                    {"$set": ban_data},
+                    upsert=True
+                )
+            finally:
+                self.invalidate_ban_cache(channel_id)
             logger.debug(f"Added/Updated banned channel {channel_id}. Reason: {reason}")
         except Exception as e:
             logger.error(f"Error in add_banned_channel for channel {channel_id}: {e}", exc_info=True)
@@ -247,7 +297,10 @@ class Database:
 
     async def remove_banned_channel(self, channel_id: int) -> bool:
         try:
-            result = await self.banned_channels_col.delete_one({"channel_id": channel_id})
+            try:
+                result = await self.banned_channels_col.delete_one({"channel_id": channel_id})
+            finally:
+                self.invalidate_ban_cache(channel_id)
             if result.deleted_count > 0:
                 logger.debug(f"Removed banned channel {channel_id}.")
                 return True
@@ -257,11 +310,7 @@ class Database:
             return False
 
     async def is_channel_banned(self, channel_id: int) -> dict[str, Any] | None:
-        try:
-            return await self.banned_channels_col.find_one({"channel_id": channel_id})
-        except Exception as e:
-            logger.error(f"Error in is_channel_banned for channel {channel_id}: {e}", exc_info=True)
-            return None
+        return await self._find_ban(self.banned_channels_col, "channel_id", channel_id)
 
     async def save_main_token(
         self,
