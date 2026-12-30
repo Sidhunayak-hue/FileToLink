@@ -17,7 +17,6 @@ from Thunder.utils.config_values import (
     str_token_env,
 )
 from Thunder.utils.logger import logger
-from Thunder.utils.tuning import auto_env_int, auto_stream_cap
 from Thunder.utils.public_host import (
     is_bind_address,
     platform_host_source,
