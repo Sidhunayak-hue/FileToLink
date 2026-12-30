@@ -48,7 +48,7 @@ def make_message(*, error=None, **fields):
         chat=SimpleNamespace(id=9, type=ChatType.PRIVATE, title=None),
         from_user=SimpleNamespace(id=9, full_name="Ada", username="ada", first_name="Ada"),
         reply_text=reply_text, edit_text=edit_text, delete=delete,
-        reply_photo=reply_text,
+        reply_photo=reply_photo,
         **dict.fromkeys(MEDIA_KINDS))
     vars(message).update(fields)
     return message
