@@ -186,6 +186,22 @@ async def test_admin_status_is_cached_only_once_confirmed(monkeypatch):
     assert lookups == [-5, -5]
 
 
+async def test_admin_cache_is_isolated_between_bot_clients(monkeypatch):
+    monkeypatch.setattr(bot_utils, "_admin_cache", bot_utils.TTLCache(300, 4))
+    lookups = []
+
+    async def get_chat_member(chat_id, user_id):
+        lookups.append((chat_id, user_id))
+        return SimpleNamespace(status=bot_utils.ChatMemberStatus.ADMINISTRATOR)
+
+    first = cast(Client, SimpleNamespace(me=SimpleNamespace(id=1), get_chat_member=get_chat_member))
+    second = cast(Client, SimpleNamespace(me=SimpleNamespace(id=2), get_chat_member=get_chat_member))
+    assert await bot_utils.is_admin(first, -5) is True
+    assert await bot_utils.is_admin(second, -5) is True
+    assert await bot_utils.is_admin(first, -5) is True
+    assert lookups == [(-5, 1), (-5, 2)]
+
+
 async def test_parallel_sends_all_survive_a_busy_storage_channel(monkeypatch):
     """Regression: parallel sends woke from one flood wait together and used up each other's retry."""
     window, sent = 0.1, []
