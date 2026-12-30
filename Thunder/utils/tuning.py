@@ -4,7 +4,7 @@ import os
 import re
 
 from Thunder.utils import config_values
-from Thunder.utils.config_values import clean_bot_token, int_env
+from Thunder.utils.config_values import clean_bot_token
 
 MIN_STREAM_CAP = 16
 MIN_READ_AHEAD = 64
@@ -43,10 +43,22 @@ def auto_read_ahead(token_count: int | None = None) -> int:
 
 
 def auto_env_int(name: str, auto_value: int, *, minimum: int | None = None) -> int:
+    """Read an integer override, accepting matching quotes and the value 'auto'."""
     raw = _strip_quotes(os.getenv(name, ""))
     if not raw or raw.lower() == "auto":
         return auto_value
-    return int_env(name, auto_value, minimum=minimum)
+    if not raw.isascii() or not re.fullmatch(r"-?[0-9]+", raw):
+        config_values.PROBLEMS.append(f"{name} must be a whole number, not {raw!r}")
+        return auto_value
+    try:
+        value = int(raw)
+    except ValueError:
+        config_values.PROBLEMS.append(f"{name} is too large to parse as a whole number")
+        return auto_value
+    if minimum is not None and value < minimum:
+        config_values.PROBLEMS.append(f"{name} must be at least {minimum}, not {value}")
+        return auto_value
+    return value
 
 
 def apply_auto_read_ahead() -> None:
