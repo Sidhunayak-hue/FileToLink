@@ -83,3 +83,15 @@ def test_ban_lookup_errors_propagate_instead_of_being_cached_as_unbanned():
         else:
             raise AssertionError("database error was swallowed")
     asyncio.run(run())
+
+def test_user_and_channel_bans_with_same_numeric_id_do_not_collide():
+    async def run():
+        db = make_db()
+        db.banned_users_col.record = {"user_id": 42}
+        db.banned_channels_col.record = {"channel_id": 42}
+
+        assert await db.is_user_banned(42) == {"user_id": 42}
+        assert await db.is_channel_banned(42) == {"channel_id": 42}
+        assert db.banned_users_col.find_calls == 1
+        assert db.banned_channels_col.find_calls == 1
+    asyncio.run(run())
