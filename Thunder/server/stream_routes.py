@@ -981,7 +981,13 @@ async def media_delivery(request: web.Request):
     async def serve(lease: _ClientLease) -> web.StreamResponse:
         streamer = lease.current_streamer
         budget = FloodBudget()
-        target = await streamer.get_message(message_id, budget)
+        try:
+            target = await asyncio.wait_for(
+                streamer.get_message(message_id, budget),
+                timeout=STREAM_CLIENT_STALL_TIMEOUT_SECONDS,
+            )
+        except TimeoutError as e:
+            raise StreamRetryable(2, "Telegram message fetch timed out") from e
         file_info = streamer.get_file_info_sync(target)
         unique_id = _resolve_unique_id(file_info)
 
