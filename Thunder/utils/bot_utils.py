@@ -5,8 +5,8 @@ notifications that go to the owner or the log channel.
 """
 
 import asyncio
-from typing import Any
 from collections.abc import Awaitable, Callable, Coroutine
+from typing import Any
 from urllib.parse import quote
 
 from pyrogram import Client
