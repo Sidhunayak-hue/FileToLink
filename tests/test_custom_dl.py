@@ -465,3 +465,64 @@ async def test_idle_timeout_before_first_chunk_is_retryable(monkeypatch, sleeps)
 
     assert client.calls == [(0, 0)]
     assert sleeps == []
+
+
+
+async def test_get_message_reuses_a_recent_message():
+    client = FloodingClient(4)
+    streamer = streamer_for(client)
+
+    first = await streamer.get_message(42)
+    second = await streamer.get_message(42)
+
+    assert second is first
+    assert client.fetch_count == 1
+
+
+async def test_get_message_cache_expires(monkeypatch):
+    from Thunder.utils import custom_dl
+
+    monkeypatch.setattr(custom_dl, "MESSAGE_CACHE_TTL_SECONDS", 0)
+    client = FloodingClient(4)
+    streamer = streamer_for(client)
+
+    first = await streamer.get_message(42)
+    second = await streamer.get_message(42)
+
+    assert second is not first
+    assert client.fetch_count == 2
+
+
+async def test_inflight_fetch_cannot_restore_a_message_after_invalidation():
+    class RacingClient(FloodingClient):
+        def __init__(self):
+            super().__init__(4)
+            self.first_started = asyncio.Event()
+            self.release_first = asyncio.Event()
+
+        async def invoke(self, rpc, sleep_threshold=None):
+            self.fetch_count += 1
+            fetch_number = self.fetch_count
+            if fetch_number == 1:
+                self.first_started.set()
+                await self.release_first.wait()
+            return make_raw_channel_messages(
+                rpc.id[0].id,
+                file_ref=f"race-{fetch_number}".encode(),
+                doc_id=100 + fetch_number,
+            )
+
+    client = RacingClient()
+    streamer = streamer_for(client)
+    first_task = asyncio.create_task(streamer.get_message(42))
+    await client.first_started.wait()
+
+    streamer._evict_message(42)
+    second = await streamer.get_message(42)
+    client.release_first.set()
+    first = await first_task
+    third = await streamer.get_message(42)
+
+    assert first is not second
+    assert third is second
+    assert client.fetch_count == 2
