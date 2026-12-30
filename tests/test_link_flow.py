@@ -39,6 +39,10 @@ def make_message(*, error=None, **fields):
     async def delete():
         message.deleted = True
 
+    async def reply_photo(photo=None, caption=None, **_kwargs):
+        message.replies.append(caption)
+        return message
+
     message = SimpleNamespace(
         id=1, replies=[], edits=[], deleted=False, media=None, text="/link", reply_to_message=None,
         chat=SimpleNamespace(id=9, type=ChatType.PRIVATE, title=None),
