@@ -1,0 +1,84 @@
+"""Cross-client stream recovery must resume at the exact byte offset."""
+
+from types import SimpleNamespace
+
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from Thunder.bot import multi_clients, work_loads
+from Thunder.server import stream_routes as sr
+
+FILE_SIZE = 64 * 1024
+CHUNK = 16 * 1024
+
+
+class FakeStreamer:
+    def __init__(self, *, byte=b"x", fail_after=None):
+        self.byte = byte
+        self.fail_after = fail_after
+        self.closed = False
+        self.message = SimpleNamespace(id=1)
+
+    async def get_message(self, message_id, budget=None):
+        assert message_id == 1
+        return self.message
+
+    def get_file_info_sync(self, message):
+        return {
+            "message_id": message.id,
+            "file_size": FILE_SIZE,
+            "file_name": "resume-test.bin",
+            "mime_type": "application/octet-stream",
+            "unique_id": "abcdef123456",
+        }
+
+    async def stream_file(self, media_ref, offset=0, limit=0, budget=None):
+        try:
+            for index in range(FILE_SIZE // CHUNK):
+                if self.fail_after is not None and index == self.fail_after:
+                    raise OSError("simulated Telegram transport failure")
+                yield self.byte * CHUNK
+        finally:
+            self.closed = True
+
+
+async def test_midstream_failure_resumes_on_another_client_without_duplicate_bytes(monkeypatch):
+    monkeypatch.setattr(sr.Var, "MAX_CONCURRENT_STREAMS_TOTAL", 0)
+    monkeypatch.setattr(sr, "parse_media_request", lambda _path: (1, "abcdef"))
+
+    first = FakeStreamer(byte=b"x", fail_after=2)
+    second = FakeStreamer(byte=b"y")
+    streamers = {0: first, 1: second}
+    monkeypatch.setattr(sr, "get_streamer", lambda client_id: streamers[client_id])
+
+    multi_clients.clear()
+    work_loads.clear()
+    sr.streamers.clear()
+    sr.client_rest_until.clear()
+    sr.reset_selection_state()
+    multi_clients.update({0: object(), 1: object()})
+    work_loads.update({0: 0, 1: 0})
+
+    app = web.Application()
+    app.add_routes(sr.routes)
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        response = await client.get("/1")
+        body = await response.read()
+
+        assert response.status == 200
+        assert len(body) == FILE_SIZE
+        assert body[: 2 * CHUNK] == b"x" * (2 * CHUNK)
+        assert body[2 * CHUNK :] == b"y" * (2 * CHUNK)
+        assert first.closed is True
+        assert second.closed is True
+        assert work_loads == {0: 0, 1: 0}
+        assert sr._file_affinity[1] == 1
+    finally:
+        await client.close()
+        multi_clients.clear()
+        work_loads.clear()
+        sr.streamers.clear()
+        sr.client_rest_until.clear()
+        sr.reset_selection_state()
