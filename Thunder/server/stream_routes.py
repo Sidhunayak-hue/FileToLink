@@ -242,12 +242,14 @@ def select_optimal_client(
         )
 
     best_client_id, best_load = min(available_clients, key=lambda item: (item[1], item[0]))
-    client_id = best_client_id
+    assert isinstance(best_client_id, int)
+    client_id: int = best_client_id
     if affinity_key is not None:
         sticky_id = _file_affinity.get(affinity_key)
-        sticky_load = next((load for cid, load in available_clients if cid == sticky_id), None)
-        if sticky_load is not None and sticky_load <= best_load + AFFINITY_LOAD_SLACK:
-            client_id = sticky_id
+        if sticky_id is not None:
+            sticky_load = next((load for cid, load in available_clients if cid == sticky_id), None)
+            if sticky_load is not None and sticky_load <= best_load + AFFINITY_LOAD_SLACK:
+                client_id = sticky_id
         _remember_affinity(affinity_key, client_id)
     return client_id, get_streamer(client_id)
 
