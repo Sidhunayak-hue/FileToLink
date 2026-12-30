@@ -119,6 +119,9 @@ PATTERN_HASH_FIRST = re.compile(
 VALID_HASH_REGEX = re.compile(r'^[a-zA-Z0-9_-]+$')
 VALID_PUBLIC_HASH_REGEX = re.compile(rf'^[0-9a-f]{{{PUBLIC_HASH_LENGTH}}}$')
 VALID_DISPOSITIONS = {"inline", "attachment"}
+_SAFE_INLINE_MEDIA_TYPE_RE = re.compile(r"^(?:video|audio|image)/[a-z0-9.+-]+$")
+_DISPOSITION_BLOCKED_CHARS = {*range(0x20), 0x7F, *range(0x80, 0xA0), *range(0x202A, 0x202F), *range(0x2066, 0x206A)}
+INLINE_MEDIA_CSP = "sandbox"
 
 CORS_HEADERS = {
     "Access-Control-Allow-Origin": "*",
@@ -325,6 +328,37 @@ def _resolve_filename(file_info: dict, mime_type: str) -> str:
     return f"file_{secrets.token_hex(4)}.{ext}"
 
 
+def _normalize_mime_type(mime_type: object) -> str:
+    if not isinstance(mime_type, str):
+        return "application/octet-stream"
+    return mime_type.split(";", 1)[0].strip(" \t").lower() or "application/octet-stream"
+
+
+def _is_safe_inline_mime(mime_type: str) -> bool:
+    return bool(_SAFE_INLINE_MEDIA_TYPE_RE.fullmatch(mime_type) and not mime_type.endswith("+xml"))
+
+
+def resolve_media_disposition(query: Mapping[str, str], mime_type: object) -> str:
+    if get_content_disposition(query) != "inline":
+        return "attachment"
+    return "inline" if _is_safe_inline_mime(_normalize_mime_type(mime_type)) else "attachment"
+
+
+def build_content_disposition(disposition: str, filename: str) -> str:
+    clean = "".join(ch for ch in filename if ord(ch) not in _DISPOSITION_BLOCKED_CHARS)
+    clean = clean.replace(chr(92), "_").replace("/", "_") or "file"
+    ascii_name = clean.encode("ascii", "replace").decode("ascii").replace(chr(34), chr(39)).strip() or "file"
+    return f"{disposition}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(clean, safe='')}"
+
+
+def _response_content_type(raw_mime: object, normalized_mime: str) -> str:
+    if isinstance(raw_mime, str):
+        cleaned = raw_mime.strip()
+        if cleaned and not any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned) and cleaned.split(";", 1)[0].strip().lower() == normalized_mime:
+            return cleaned
+    return normalized_mime
+
+
 def _media_etag(file_info: dict, disposition: str) -> str:
     """Build a stable validator from the Telegram file identity and representation."""
     unique_id = _resolve_unique_id(file_info)
@@ -360,9 +394,11 @@ async def _serve_media_response(
     if file_size <= 0:
         raise FileNotFound("File size is reported as zero or unavailable.")
 
-    mime_type = file_info.get('mime_type') or 'application/octet-stream'
+    raw_mime_type = file_info.get("mime_type")
+    mime_type = _normalize_mime_type(raw_mime_type)
+    content_type = _response_content_type(raw_mime_type, mime_type)
     filename = _resolve_filename(file_info, mime_type)
-    disposition = get_content_disposition(request.query)
+    disposition = resolve_media_disposition(request.query, raw_mime_type)
     etag = _media_etag(file_info, disposition)
 
     # Conditional validation takes precedence over Range (RFC 9110).
@@ -390,10 +426,9 @@ async def _serve_media_response(
     content_length = end - start + 1
 
     headers = {
-        "Content-Type": mime_type,
+        "Content-Type": content_type,
         "Content-Length": str(content_length),
-        "Content-Disposition": (
-            f"{disposition}; filename*=UTF-8''{quote(filename, safe='')}"),
+        "Content-Disposition": build_content_disposition(disposition, filename),
         "Accept-Ranges": "bytes",
         "ETag": etag,
         "Cache-Control": "public, max-age=31536000",
@@ -404,6 +439,8 @@ async def _serve_media_response(
             "Content-Length, Content-Range, Content-Disposition"),
         "X-Content-Type-Options": "nosniff"
     }
+    if disposition == "inline":
+        headers["Content-Security-Policy"] = INLINE_MEDIA_CSP
 
     if selection.partial:
         headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
