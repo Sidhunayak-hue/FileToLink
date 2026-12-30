@@ -5,11 +5,12 @@ fails, so a broken shortener never breaks link generation.
 """
 
 import asyncio
+import ipaddress
 from abc import ABC, abstractmethod
 from base64 import b64encode
 from random import choice, random
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import cloudscraper
 
@@ -17,6 +18,50 @@ from Thunder.utils.logger import logger
 from Thunder.vars import Var
 
 REQUEST_TIMEOUT_SECONDS = 10
+
+
+def normalize_short_link(value: Any, fallback: str) -> str:
+    """Accept only a single public HTTP(S) URL from a shortener response."""
+    if not isinstance(value, str):
+        return fallback
+    candidate = value.strip()
+    if not candidate or any(ord(char) < 32 or char.isspace() for char in candidate):
+        return fallback
+    if "://" not in candidate:
+        candidate = f"https://{candidate}"
+    try:
+        parsed = urlsplit(candidate)
+        host = parsed.hostname or ""
+        port = parsed.port
+        if parsed.scheme.lower() not in {"http", "https"} or not host:
+            return fallback
+        if parsed.username is not None or parsed.password is not None or port == 0:
+            return fallback
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            try:
+                ascii_host = host.encode("idna").decode("ascii").rstrip(".")
+            except UnicodeError:
+                return fallback
+            labels = ascii_host.split(".")
+            if (len(ascii_host) > 253 or len(labels) < 2 or
+                    any(not label or len(label) > 63 or label.startswith("-") or
+                        label.endswith("-") or not all(c.isalnum() or c == "-" for c in label)
+                        for label in labels)):
+                return fallback
+        else:
+            if not address.is_global:
+                return fallback
+        netloc = host
+        if ":" in host:
+            netloc = f"[{host}]"
+        if port is not None:
+            netloc = f"{netloc}:{port}"
+        return parsed._replace(scheme="https", netloc=netloc).geturl()
+    except ValueError:
+        return fallback
+
 
 
 class ShortenerPlugin(ABC):
@@ -170,7 +215,8 @@ class ShortenerSystem:
 
         async with self._lock:
             try:
-                return await self.plugin.shorten(url, Var.URL_SHORTENER_API_KEY)
+                shortened = await self.plugin.shorten(url, Var.URL_SHORTENER_API_KEY)
+                return normalize_short_link(shortened, url)
             except Exception as e:
                 logger.error(f"Error shortening URL {url}: {e}", exc_info=True)
                 return url

@@ -272,3 +272,23 @@ class TestPlugins:
         assert any(domain in result for domain in (
             "link-to.net", "up-to-down.net", "direct-link.net", "file-link.net"))
         assert "key" in result
+
+
+
+@pytest.mark.parametrize(
+    ("candidate", "expected"),
+    [
+        ("https://short.example/abc", "https://short.example/abc"),
+        ("http://short.example/abc", "https://short.example/abc"),
+        ("short.example/abc", "https://short.example/abc"),
+        ("http://127.0.0.1/private", "fallback"),
+        ("http://localhost/admin", "fallback"),
+        ("https://user:pass@short.example/x", "fallback"),
+        ("javascript:alert(1)", "fallback"),
+        ("https://short.example/a b", "fallback"),
+    ],
+)
+def test_shortener_output_must_be_a_public_https_url(candidate, expected):
+    from Thunder.utils.shortener import normalize_short_link
+
+    assert normalize_short_link(candidate, "fallback") == expected
