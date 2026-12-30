@@ -213,7 +213,10 @@ async def get_file_by_hash(
     cached = _cache_get(_cache_by_hash, public_hash)
     if cached:
         return cached
-    record = await db.get_file_by_hash(public_hash, raise_on_error=raise_on_error)
+    record = (
+        await db.get_file_by_hash(public_hash)
+        if raise_on_error else await db.get_file_by_hash(public_hash, raise_on_error=False)
+    )
     return _remember(record) if record else None
 
 
