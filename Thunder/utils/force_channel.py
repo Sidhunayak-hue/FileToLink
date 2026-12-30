@@ -81,11 +81,12 @@ async def force_channel_check(
             link, title = await get_force_info(client)
             if link and title:
                 buttons = [[InlineKeyboardButton("Join Channel", url=link)]]
-                if message.from_user is not None:
+                user = message.from_user
+                if user is not None:
                     buttons.append([
                         InlineKeyboardButton(
                             "Try Again",
-                            callback_data=f"force_join_retry:{message.from_user.id}"
+                            callback_data=f"force_join_retry:{user.id}"
                         )
                     ])
                 await with_flood_retry(lambda: message.reply_text(
