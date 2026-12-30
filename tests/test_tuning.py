@@ -13,7 +13,7 @@ def test_auto_capacity_defaults_scale_with_token_count():
 def test_configured_token_count_counts_only_nonempty_token_slots(monkeypatch):
     monkeypatch.setattr(
         tuning, "clean_bot_token",
-        lambda raw, default: (raw if raw else default, False),
+        lambda raw, default: (raw.strip() if raw and raw.strip() else default, False),
     )
     monkeypatch.setenv("BOT_TOKEN", "primary")
     monkeypatch.setenv("MULTI_TOKEN1", "")
