@@ -35,12 +35,14 @@ def make_record(*, message_id=77, updated_at=datetime.datetime(2026, 1, 1, tzinf
 @pytest.fixture(autouse=True)
 async def clean_canonical_cache():
     async def clear_pending_touches():
+        # Drop test-only touches before cancellation; the production task's
+        # cancellation finalizer otherwise attempts a real MongoDB flush.
+        canonical_files._pending_touches.clear()
         task = canonical_files._flush_task
         if task is not None and not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         canonical_files._flush_task = None
-        canonical_files._pending_touches.clear()
 
     def clear():
         canonical_files._cache_by_unique_id.clear()
