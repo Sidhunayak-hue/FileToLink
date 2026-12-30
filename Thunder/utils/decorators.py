@@ -113,6 +113,8 @@ async def get_shortener_status(client, message: Message):
     try:
         user_id = message.from_user.id if message.from_user else None
         use_shortener = getattr(Var, "SHORTEN_MEDIA_LINKS", False)
+        if not use_shortener:
+            return False
         if user_id:
             try:
                 if user_id == Var.OWNER_ID or await allowed(user_id):
