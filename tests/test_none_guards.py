@@ -1,7 +1,7 @@
 """Optional-field guards and FloodWait edge cases."""
 import asyncio
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from pyrogram.client import Client
@@ -432,8 +432,11 @@ def stub_single_pipeline(monkeypatch, *, stored_msg=None):
 
     async def fake_canonical(file_msg, forward):
         stored = stored_msg if stored_msg is not None else FakeMessage()
-        document_attribute = "document"
-        setattr(stored, document_attribute, SimpleNamespace(file_unique_id="test-uid", file_size=1, file_name="test.mkv"))
+        setattr(
+            cast(Any, stored),
+            "document",
+            SimpleNamespace(file_unique_id="test-uid", file_size=1, file_name="test.mkv"),
+        )
         return None, stored, False
 
     async def fake_gen_links(message, shortener=None):
