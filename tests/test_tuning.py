@@ -33,3 +33,18 @@ def test_read_ahead_auto_value_is_applied_before_client_creation(monkeypatch):
     monkeypatch.setattr(tuning, "_AUTO_READ_AHEAD", None)
     tuning.apply_auto_read_ahead()
     assert __import__("os").environ["WZGRAM_MAX_READ_AHEAD"] == "64"
+
+def test_auto_integer_accepts_quoted_override(monkeypatch):
+    monkeypatch.setenv("MAX_CONCURRENT_STREAMS_TOTAL", '"24"')
+    assert tuning.auto_env_int("MAX_CONCURRENT_STREAMS_TOTAL", 16, minimum=0) == 24
+
+
+def test_auto_integer_rejects_invalid_and_below_minimum_values(monkeypatch):
+    from Thunder.utils import config_values
+
+    before = list(config_values.PROBLEMS)
+    monkeypatch.setenv("MAX_CONCURRENT_STREAMS_TOTAL", "not-a-number")
+    assert tuning.auto_env_int("MAX_CONCURRENT_STREAMS_TOTAL", 16, minimum=0) == 16
+    monkeypatch.setenv("MAX_CONCURRENT_STREAMS_TOTAL", "-1")
+    assert tuning.auto_env_int("MAX_CONCURRENT_STREAMS_TOTAL", 16, minimum=0) == 16
+    assert len(config_values.PROBLEMS) >= len(before) + 2
