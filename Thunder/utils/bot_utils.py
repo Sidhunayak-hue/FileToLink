@@ -19,12 +19,7 @@ from Thunder.utils.file_properties import get_fname, get_fsize, get_hash
 from Thunder.utils.flood_wait import with_flood_retry
 from Thunder.utils.human_readable import humanbytes
 from Thunder.utils.logger import logger
-from Thunder.utils.messages import (
-    MSG_BUTTON_GET_HELP,
-    MSG_DC_UNKNOWN,
-    MSG_DC_USER_INFO,
-    MSG_NEW_USER,
-)
+from Thunder.utils.messages import MSG_BUTTON_GET_HELP, MSG_DC_UNKNOWN, MSG_DC_USER_INFO, MSG_NEW_USER
 from Thunder.utils.shortener import shorten
 from Thunder.utils.ttl_cache import MISSING, TTLCache
 from Thunder.vars import Var
