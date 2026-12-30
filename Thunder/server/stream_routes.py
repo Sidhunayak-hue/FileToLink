@@ -9,7 +9,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import aclosing
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, cast
 from urllib.parse import quote, unquote
 
 from aiohttp import web
@@ -243,7 +243,7 @@ def select_optimal_client(
 
     best_client_id, best_load = min(available_clients, key=lambda item: (item[1], item[0]))
     assert isinstance(best_client_id, int)
-    client_id: int = best_client_id
+    client_id = cast(int, best_client_id)
     if affinity_key is not None:
         sticky_id = _file_affinity.get(affinity_key)
         if sticky_id is not None:
