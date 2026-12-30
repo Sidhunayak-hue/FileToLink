@@ -52,6 +52,7 @@ try:
         refresh_configuration_summary,
     )
     from Thunder.utils import preflight
+    from Thunder.utils.bot_utils import drain_background_tasks
     from Thunder.utils.broadcast import drain_broadcast_tasks
     from Thunder.utils.canonical_files import drain_background_touch_tasks
     from Thunder.utils.channel_watch import watch_channel
@@ -281,6 +282,7 @@ async def _cleanup_services(resources: dict) -> None:
         except Exception as e:
             logger.error(f"Error stopping background task {task.get_name()}: {e}", exc_info=True)
 
+    await step("link notification task cleanup", drain_background_tasks)
     await step("broadcast task cleanup", drain_broadcast_tasks)
     await step("client cleanup", cleanup_clients)
 
