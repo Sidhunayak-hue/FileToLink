@@ -42,9 +42,17 @@ def test_auto_integer_accepts_quoted_override(monkeypatch):
 def test_auto_integer_rejects_invalid_and_below_minimum_values(monkeypatch):
     from Thunder.utils import config_values
 
-    before = list(config_values.PROBLEMS)
+    monkeypatch.setattr(config_values, "PROBLEMS", [])
     monkeypatch.setenv("MAX_CONCURRENT_STREAMS_TOTAL", "not-a-number")
     assert tuning.auto_env_int("MAX_CONCURRENT_STREAMS_TOTAL", 16, minimum=0) == 16
     monkeypatch.setenv("MAX_CONCURRENT_STREAMS_TOTAL", "-1")
     assert tuning.auto_env_int("MAX_CONCURRENT_STREAMS_TOTAL", 16, minimum=0) == 16
-    assert len(config_values.PROBLEMS) >= len(before) + 2
+    assert len(config_values.PROBLEMS) == 2
+
+def test_wzgram_tuning_runs_before_pyrogram_import():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "Thunder" / "__main__.py").read_text(
+        encoding="utf-8"
+    )
+    assert source.index("apply_auto_read_ahead()") < source.index("from pyrogram import idle")
