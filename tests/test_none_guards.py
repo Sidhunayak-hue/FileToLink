@@ -431,7 +431,8 @@ def stub_single_pipeline(monkeypatch, *, stored_msg=None):
 
     async def fake_canonical(file_msg, forward):
         stored = stored_msg if stored_msg is not None else FakeMessage()
-        stored.document = SimpleNamespace(file_unique_id="test-uid", file_size=1, file_name="test.mkv")
+        document_attribute = "document"
+        setattr(stored, document_attribute, SimpleNamespace(file_unique_id="test-uid", file_size=1, file_name="test.mkv"))
         return None, stored, False
 
     async def fake_gen_links(message, shortener=None):
