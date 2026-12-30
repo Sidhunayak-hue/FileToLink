@@ -982,8 +982,8 @@ async def test_throttled_canonical_validation_preserves_existing_record(monkeypa
     async def fake_get_by_uid(_uid, **_kwargs):
         return existing
 
-    async def fake_replace(record):
-        replaced.append(record)
+    async def fake_replace(record, *, expected_canonical_message_id=None):
+        replaced.append((record, expected_canonical_message_id))
 
     async def fake_copy(msg):
         copied.append(msg)
@@ -1019,7 +1019,7 @@ async def test_throttled_canonical_validation_preserves_existing_record(monkeypa
         fake_copy,
     )
 
-    assert (record, stored_msg, reused) == (None, None, False)
+    assert (record, stored_msg, reused) == (None, None, True)
     assert copied == []
     assert replaced == []
     assert canonical_files._cache_get(canonical_files._cache_by_hash, "0" * 20) == existing
@@ -1070,9 +1070,9 @@ async def test_confirmed_stale_canonical_record_still_replaces_record(monkeypatc
         return existing
 
     async def fake_claim(_uid, ttl_seconds=None):
-        return True
+        return "token-1"
 
-    async def fake_release(uid):
+    async def fake_release(uid, _token):
         released.append(uid)
 
     async def fake_replace(record):
