@@ -27,7 +27,7 @@ from Thunder.vars import Var
 
 background_tasks: set[asyncio.Task[Any]] = set()
 _storage_gate = asyncio.Lock()
-_admin_cache: TTLCache[int, bool] = TTLCache(300, 4096)
+_admin_cache: TTLCache[tuple[int, int], bool] = TTLCache(300, 4096)
 
 
 def _background_task_done(task: asyncio.Task[Any]) -> None:
@@ -202,7 +202,8 @@ async def is_admin(cli: Client, chat_id_val: int) -> bool:
     me = cli.me
     if me is None:
         return False
-    if _admin_cache.get(chat_id_val, MISSING) is True:
+    key = (me.id, chat_id_val)
+    if _admin_cache.get(key, MISSING) is True:
         return True
     try:
         member = await with_flood_retry(lambda: cli.get_chat_member(chat_id_val, me.id))
@@ -212,7 +213,7 @@ async def is_admin(cli: Client, chat_id_val: int) -> bool:
         return False
     confirmed = member.status in [ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER]
     if confirmed:
-        _admin_cache.set(chat_id_val, True)
+        _admin_cache.set(key, True)
     return confirmed
 
 
