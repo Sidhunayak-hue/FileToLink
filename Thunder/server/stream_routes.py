@@ -5,7 +5,7 @@ import re
 import secrets
 import time
 import hmac
-from Thunder.utils.file_properties import get_media
+from Thunder.utils.file_properties import fetch_message, get_media
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import aclosing
 from pathlib import Path
@@ -58,10 +58,7 @@ async def integration_stream_link(request: web.Request):
 
     # Fetch original message using Thunder's Telegram bot
     try:
-        source_message = await StreamBot.get_messages(
-            source_chat_id,
-            source_message_id
-        )
+        source_message = await fetch_message(StreamBot, source_chat_id, source_message_id)
 
         if (
             not source_message
