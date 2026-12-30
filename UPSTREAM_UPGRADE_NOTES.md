@@ -19,10 +19,12 @@ force-subscription behavior, and Render deployment configuration.
 ### Streaming and player
 - Sticky per-file client affinity with bounded cache size and automatic invalidation
   when a Telegram client leaves the pool.
-- Client failover before response headers are sent; once bytes are committed, the
-  connection is closed rather than silently switching to a different representation.
-- ByteStreamer resumes at the exact next Telegram chunk after mid-stream stalls,
-  FloodWaits, and file-reference refresh, with bounded retry budgets.
+- Client failover before response headers are sent, plus cross-client mid-stream
+  recovery that validates the same file identity and resumes at the exact next byte.
+- Sticky per-file client affinity is bounded and invalidated when a Telegram client
+  leaves or the client pool is rebuilt.
+- ByteStreamer and the HTTP route use bounded idle deadlines, retry budgets, and
+  exact Range offsets after stalls, FloodWaits, and file-reference refresh.
 - Existing Range, ETag, If-None-Match, If-Range, and HEAD behavior is retained.
 - Inline playback is restricted to passive audio/video/image MIME types; active
   formats such as HTML and SVG are forced to attachment.
@@ -35,18 +37,25 @@ force-subscription behavior, and Render deployment configuration.
 - Priority work is served promptly, with a bounded priority burst so regular users
   cannot starve during sustained premium traffic.
 - FloodWait and FloodPremiumWait retries preserve queued work and queue accounting.
-- Canonical-file ingest uses per-process locks plus MongoDB TTL claims, validates
-  existing Telegram copies, and retries ambiguous/duplicate writes before creating
-  replacement records.
+- Canonical-file ingest uses per-process locks plus renewable MongoDB TTL claims,
+  validates existing Telegram copies, and uses compare-and-swap replacement.
+- Version-aware cache ordering prevents late reads from rolling back newer records;
+  ambiguous and duplicate writes are recovered without deleting an unconfirmed copy.
 - Canonical record touches are coalesced and flushed in the background and drained
   during shutdown.
+- Storage-channel writes are serialized through a shared FloodWait gate; link-log
+  messages and new-user alerts run in managed background tasks so users receive
+  their links without waiting for logging.
 
 ### Operations and diagnostics
 - Graceful `/restart` requests normal service shutdown before process replacement.
+- Broadcast delivery uses bounded concurrency, per-user failure handling, and
+  strict authorization checks before removing recipients.
+- Confirmed force-channel memberships and positive admin checks use bounded caches;
+  refusals are rechecked so a newly joined user is accepted immediately.
 - Repeated Telegram transport warnings are summarized instead of flooding logs.
 - Configured secrets, including the integration API key, are redacted from logs.
-- Log storage uses safer directory handling.
-- A compatible startup benchmark is included.
+- Log storage uses safer directory handling and background tasks are drained on shutdown.
 
 ## Preserved fork-specific behavior
 
@@ -58,15 +67,17 @@ force-subscription behavior, and Render deployment configuration.
 
 ## Remaining validation before production rollout
 
-1. Complete the current GitHub Actions matrix on the final branch head (Windows,
-   Ubuntu, and type-check).
-2. Run the repository's startup and streaming benchmarks with realistic Telegram
-   credentials and compare throughput, memory, and first-byte latency.
+1. Complete the GitHub Actions matrix on the final branch head (Windows, Ubuntu,
+   and type-check).
+2. Run realistic streaming benchmarks with Telegram credentials and compare
+   throughput, memory, first-byte latency, and recovery after a client failure.
 3. Verify authenticated `/api/v1/stream-link`, canonical reuse, Range playback,
    seeking, HEAD, and player fallback against the live Render service.
-4. Review MongoDB claim expiry and duplicate-write behavior under a multi-process
-   race using the production storage schema.
-5. Roll out only after the above checks pass; monitor Render logs and concurrent
+4. Exercise MongoDB claim renewal, stale-record compare-and-swap, and ambiguous-write
+   recovery under a multi-process race using the production storage schema.
+5. Review the upstream capacity benchmark separately; it is intentionally not copied
+   wholesale because it assumes upstream-specific runtime and service configuration.
+6. Roll out only after the above checks pass; monitor Render logs and concurrent
    playback before increasing capacity settings.
 
 No production deployment is triggered by this branch. The existing Render service
