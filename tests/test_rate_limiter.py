@@ -660,6 +660,7 @@ async def test_priority_burst_does_not_starve_regular_queue(limiter):
         enqueue(limiter.priority_queue, f"priority-{index}")
     enqueue(limiter.request_queue, "regular")
 
+    limiter.request_event.set()
     task = asyncio.create_task(limiter.request_executor())
     try:
         await asyncio.wait_for(completed.wait(), timeout=2)
