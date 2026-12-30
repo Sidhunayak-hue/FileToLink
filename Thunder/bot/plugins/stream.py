@@ -316,6 +316,12 @@ async def channel_receive_handler(bot: Client, msg: Message):
         try:
             shortener_val = await get_shortener_status(client, message)
             canonical_record, stored_msg, reused_existing = await get_or_create_canonical_file(message, fwd_media)
+            if reused_existing and canonical_record is None and stored_msg is None:
+                logger.warning(
+                    f"Deferring channel link generation for {message.id}: "
+                    "canonical record could not be confirmed"
+                )
+                return
             if reused_existing and stored_msg:
                 await safe_delete_message(stored_msg)
                 stored_msg = None
