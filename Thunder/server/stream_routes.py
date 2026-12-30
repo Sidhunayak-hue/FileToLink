@@ -384,7 +384,11 @@ def build_content_disposition(disposition: str, filename: str) -> str:
 def _response_content_type(raw_mime: object, normalized_mime: str) -> str:
     if isinstance(raw_mime, str):
         cleaned = raw_mime.strip()
-        if cleaned and not any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned) and cleaned.split(";", 1)[0].strip().lower() == normalized_mime:
+        safe_header = cleaned and not any(
+            ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned
+        )
+        matching_mime = cleaned.split(";", 1)[0].strip().lower() == normalized_mime
+        if safe_header and matching_mime:
             return cleaned
     return normalized_mime
 
@@ -579,12 +583,12 @@ async def _serve_media_response(
                 for _recovery_attempt in range(MAX_MIDSTREAM_RECOVERIES):
                     try:
                         switched = lease.switch()
-                    except web.HTTPException:
+                    except web.HTTPException as switch_error:
                         response.force_close()
-                        raise last_error
+                        raise last_error from switch_error
                     if not switched:
                         response.force_close()
-                        raise last_error
+                        raise last_error from None
 
                     new_streamer = lease.current_streamer
                     try:
