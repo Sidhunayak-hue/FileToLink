@@ -9,7 +9,7 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 from Thunder.utils.database import db
 from Thunder.utils.flood_wait import with_flood_retry
 from Thunder.utils.logger import logger
-from Thunder.utils.messages import MSG_DECORATOR_BANNED, MSG_ERROR_GENERIC, MSG_ERROR_UNAUTHORIZED, MSG_TOKEN_INVALID
+from Thunder.utils.messages import MSG_DECORATOR_BANNED, MSG_ERROR_UNAUTHORIZED, MSG_TOKEN_INVALID
 from Thunder.utils.shortener import shorten
 from Thunder.utils.tokens import allowed, check, generate
 from Thunder.vars import Var
