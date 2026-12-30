@@ -138,13 +138,17 @@ def _forget(record: dict[str, Any]) -> None:
         _cache_by_message_id.pop(canonical_message_id, None)
 
 
-async def get_file_by_unique_id(file_unique_id: str) -> dict[str, Any] | None:
-    cached = _cache_get(_cache_by_unique_id, file_unique_id)
-    if cached:
-        return cached
-    record = await db.get_file_by_unique_id(file_unique_id)
+async def get_file_by_unique_id(
+    file_unique_id: str,
+    *,
+    primary: bool = False,
+) -> dict[str, Any] | None:
+    if not primary:
+        cached = _cache_get(_cache_by_unique_id, file_unique_id)
+        if cached:
+            return cached
+    record = await db.get_file_by_unique_id(file_unique_id, primary=primary)
     return _remember(record) if record else None
-
 
 async def get_file_by_hash(
     public_hash: str,
@@ -270,7 +274,7 @@ async def _get_reusable_canonical_record(
     file_unique_id: str
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool]:
     """Return (reusable_record, stale_record, throttled)."""
-    existing = await get_file_by_unique_id(file_unique_id)
+    existing = await get_file_by_unique_id(file_unique_id, primary=True)
     if not existing:
         return None, None, False
 
@@ -359,6 +363,23 @@ async def file_ingest_lock(file_unique_id: str):
                 _upload_lock_counts[file_unique_id] = remaining
 
 
+async def _keep_ingest_claim_alive(file_unique_id: str, claim_token: str) -> None:
+    interval = max(1.0, _INGEST_CLAIM_TTL_SECONDS / 3)
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            renewed = await db.renew_file_ingest_claim(
+                file_unique_id,
+                claim_token,
+                ttl_seconds=_INGEST_CLAIM_TTL_SECONDS,
+            )
+            if not renewed:
+                logger.warning(f"Canonical ingest lease ownership was lost for {file_unique_id}")
+                return
+        except Exception as e:
+            logger.warning(f"Could not renew canonical ingest lease for {file_unique_id}: {e}")
+
+
 async def get_or_create_canonical_file(
     source_message: Message,
     copy_media: Callable[[Message], Awaitable[Message | None]]
@@ -390,6 +411,10 @@ async def get_or_create_canonical_file(
                     return reusable_record, None, True
                 continue
 
+            renewal_task = asyncio.create_task(
+                _keep_ingest_claim_alive(file_unique_id, claim_token),
+                name=f"canonical_claim_renewal_{file_unique_id[:12]}",
+            )
             try:
                 reusable_record, stale_record, throttled = await _get_reusable_canonical_record(file_unique_id)
                 if throttled:
@@ -413,7 +438,31 @@ async def get_or_create_canonical_file(
                 try:
                     if stale_record:
                         record = _merge_replacement_record(stale_record, record)
-                        await db.replace_file_record(record)
+                        replaced = await db.replace_file_record(
+                            record,
+                            expected_canonical_message_id=stale_record.get("canonical_message_id"),
+                        )
+                        if not replaced:
+                            current_record = await get_file_by_unique_id(file_unique_id, primary=True)
+                            if current_record:
+                                try:
+                                    await stored_message.delete()
+                                except Exception as e:
+                                    logger.warning(
+                                        f"Failed to delete losing canonical copy {stored_message.id}: {e}",
+                                        exc_info=True,
+                                    )
+                                if await _is_canonical_record_valid(current_record, file_unique_id):
+                                    schedule_touch_file_record(current_record, reused=True)
+                                    return current_record, None, True
+                            try:
+                                await stored_message.delete()
+                            except Exception as e:
+                                logger.warning(
+                                    f"Failed to delete losing canonical copy {stored_message.id}: {e}",
+                                    exc_info=True,
+                                )
+                            continue
                     else:
                         await db.create_file_record(record)
                     _remember(record)
@@ -436,6 +485,11 @@ async def get_or_create_canonical_file(
                     logger.error(f"Error creating canonical file for {file_unique_id}: {e}", exc_info=True)
                     return None, stored_message, False
             finally:
+                renewal_task.cancel()
+                try:
+                    await renewal_task
+                except asyncio.CancelledError:
+                    pass
                 await db.release_file_ingest_claim(file_unique_id, claim_token)
 
         logger.error(f"Max ingest retries ({_MAX_INGEST_RETRIES}) exhausted for {file_unique_id}")
