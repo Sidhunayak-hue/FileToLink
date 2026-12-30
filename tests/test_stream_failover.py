@@ -82,3 +82,40 @@ async def test_midstream_failure_resumes_on_another_client_without_duplicate_byt
         sr.streamers.clear()
         sr.client_rest_until.clear()
         sr.reset_selection_state()
+
+async def test_midstream_recovery_is_bounded_when_all_clients_fail(monkeypatch):
+    monkeypatch.setattr(sr.Var, "MAX_CONCURRENT_STREAMS_TOTAL", 0)
+    monkeypatch.setattr(sr, "parse_media_request", lambda _path: (1, "abcdef"))
+
+    first = FakeStreamer(byte=b"x", fail_after=2)
+    second = FakeStreamer(byte=b"y", fail_after=0)
+    streamers = {0: first, 1: second}
+    monkeypatch.setattr(sr, "get_streamer", lambda client_id: streamers[client_id])
+
+    multi_clients.clear()
+    work_loads.clear()
+    sr.reset_selection_state()
+    multi_clients.update({0: object(), 1: object()})
+    work_loads.update({0: 0, 1: 0})
+
+    app = web.Application()
+    app.add_routes(sr.routes)
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        response = await client.get("/1")
+        try:
+            await response.read()
+        except Exception:
+            pass
+        assert response.status == 200
+        assert first.closed is True
+        assert second.closed is True
+        assert work_loads == {0: 0, 1: 0}
+        assert sr.MAX_MIDSTREAM_RECOVERIES == 2
+    finally:
+        await client.close()
+        multi_clients.clear()
+        work_loads.clear()
+        sr.reset_selection_state()
+
