@@ -18,7 +18,7 @@ PREFLIGHT_COLLECTION = "_preflight"
 
 def _uri_has_timeout_ms(uri: str) -> bool:
     try:
-        options = parse_qs(urlsplit(uri).query)
+        options = parse_qs(urlsplit(uri).query, keep_blank_values=True)
     except ValueError:
         return False
     return any(key.lower() == "timeoutms" for key in options)
