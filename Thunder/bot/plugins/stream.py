@@ -206,7 +206,7 @@ async def link_handler(bot: Client, msg: Message, **kwargs):
             await reply_user_err(message, MSG_ERROR_NOT_ADMIN)
             return
 
-        if not message.reply_to_message or not message.reply_to_message.media:
+        if not message.reply_to_message or not get_uniqid(message.reply_to_message):
             await reply_user_err(
                 message,
                 MSG_ERROR_REPLY_FILE if not message.reply_to_message else MSG_ERROR_NO_FILE)
