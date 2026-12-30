@@ -11,7 +11,7 @@ from functools import partial
 from typing import Any
 
 from pyrogram import Client, enums, filters
-from pyrogram.errors import MessageDeleteForbidden, MessageIdInvalid, MessageNotModified
+from pyrogram.errors import MessageDeleteForbidden, MessageIdInvalid, MessageNotModified, UserIsBlocked
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from Thunder.bot import StreamBot
@@ -500,6 +500,11 @@ async def process_single(
         if status_msg:
             await safe_delete_message(status_msg)
         return links
+    except UserIsBlocked:
+        logger.debug(f"User blocked the bot; skipping link reply for message {file_msg.id}")
+        if status_msg:
+            await safe_delete_message(status_msg)
+        return None
     except Exception as e:
         logger.error(f"Error processing single file for message {file_msg.id}: {e}", exc_info=True)
         if status_msg:
