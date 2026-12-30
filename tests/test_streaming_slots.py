@@ -4,8 +4,8 @@ Runs a real aiohttp server on localhost and drives it with a real client, so
 the assertions cover the path a user actually takes rather than a mock of it.
 """
 import asyncio
-from typing import Any
 from types import SimpleNamespace
+from typing import Any
 
 import aiohttp
 import pytest
@@ -91,7 +91,13 @@ async def server(monkeypatch):
         return holder["canonical_record"]
 
     monkeypatch.setattr(sr, "get_file_by_hash", fake_get_file_by_hash)
-    monkeypatch.setattr(sr, "get_streamer", lambda client_id: holder["streamer"] if client_id == 0 else holder["streamers"][client_id])
+    monkeypatch.setattr(
+        sr,
+        "get_streamer",
+        lambda client_id: (
+            holder["streamer"] if client_id == 0 else holder["streamers"][client_id]
+        ),
+    )
 
     work_loads.clear()
     multi_clients.clear()
