@@ -58,8 +58,8 @@ async def test_midstream_failure_resumes_on_another_client_without_duplicate_byt
     sr.streamers.clear()
     sr.client_rest_until.clear()
     sr.reset_selection_state()
-    multi_clients.update({0: object(), 1: object(), 2: object(), 3: object()})
-    work_loads.update({0: 0, 1: 0, 2: 0, 3: 0})
+    multi_clients.update({0: object(), 1: object()})
+    work_loads.update({0: 0, 1: 0})
 
     app = web.Application()
     app.add_routes(sr.routes)
