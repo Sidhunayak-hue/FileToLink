@@ -14,6 +14,7 @@ from logging.handlers import QueueHandler, QueueListener, RotatingFileHandler
 from pathlib import Path
 
 from Thunder.utils.config_values import clean_env_str, load_config_env
+from Thunder.utils.log_groups import LogGrouper
 
 load_config_env()
 
@@ -100,7 +101,40 @@ if _console_stream is not None:
         console_handler.stream.reconfigure(encoding="utf-8", errors="replace")
     handlers.append(console_handler)
 
-listener = QueueListener(log_queue, *handlers, respect_handler_level=True)
+class _Listener(QueueListener):
+    """Group repeated Telegram transport warnings on the listener thread."""
+
+    def __init__(self, records: queue.Queue, *targets: logging.Handler) -> None:
+        super().__init__(records, *targets, respect_handler_level=True)
+        self._records = records
+        self._grouper = LogGrouper()
+
+    def dequeue(self, block: bool) -> logging.LogRecord:
+        while True:
+            if self._grouper.remaining() == 0:
+                self._write_summaries()
+            try:
+                return self._records.get(block, self._grouper.remaining())
+            except queue.Empty:
+                continue
+
+    def handle(self, record: logging.LogRecord) -> None:
+        if self._grouper.admit(record):
+            super().handle(record)
+
+    def _write_summaries(self) -> None:
+        for record in self._grouper.flush():
+            super().handle(record)
+
+    def stop(self) -> None:
+        super().stop()
+        self._write_summaries()
+
+    def enqueue_sentinel(self) -> None:
+        self._records.put(None, timeout=5.0)
+
+
+listener = _Listener(log_queue, *handlers)
 listener.start()
 
 logger = logging.getLogger("ThunderBot")
