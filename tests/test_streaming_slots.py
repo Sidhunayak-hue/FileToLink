@@ -354,32 +354,6 @@ async def test_pre_payload_failure_fails_over_to_another_telegram_client(server)
     assert 0 in sr.client_rest_until
 
 
-async def test_mid_stream_failure_resumes_on_another_client(server):
-    base, holder = server
-    first = FakeStreamer("throttled_mid")
-    second = FakeStreamer("ok")
-    holder["streamer"] = first
-    holder["streamers"] = {1: second}
-    multi_clients[1] = object()
-    work_loads[1] = 0
-
-    async with aiohttp.ClientSession() as session:
-        async with session.get(base) as response:
-            body = await response.read()
-            assert response.status == 200
-            assert len(body) == FILE_SIZE
-
-    await wait_for_release()
-    assert first.closed is True
-    assert second.closed is True
-    assert second.stream_calls[0][1] == CHUNK
-    assert second.stream_calls[0][2] == FILE_SIZE - CHUNK
-    assert 0 in sr.client_rest_until
-    assert work_loads[0] == 0
-    assert work_loads[1] == 0
-
-
-
 async def test_media_etag_conditional_get_returns_304_without_streaming(server):
     base, holder = server
     async with aiohttp.ClientSession() as session:

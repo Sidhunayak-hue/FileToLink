@@ -33,14 +33,24 @@ def make_record(*, message_id=77, updated_at=datetime.datetime(2026, 1, 1, tzinf
 
 
 @pytest.fixture(autouse=True)
-def clean_canonical_cache():
+async def clean_canonical_cache():
+    async def clear_pending_touches():
+        task = canonical_files._flush_task
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        canonical_files._flush_task = None
+        canonical_files._pending_touches.clear()
+
     def clear():
         canonical_files._cache_by_unique_id.clear()
         canonical_files._cache_by_hash.clear()
         canonical_files._cache_by_message_id.clear()
 
+    await clear_pending_touches()
     clear()
     yield
+    await clear_pending_touches()
     clear()
 
 
@@ -155,7 +165,7 @@ async def test_expired_sibling_cache_entry_is_not_reused(monkeypatch):
     record = make_record(
         updated_at=datetime.datetime(2026, 1, 1, 0, 0, 0, 500999, tzinfo=datetime.UTC))
     canonical_files._remember(record)
-    expired = time.monotonic() - canonical_files._CACHE_TTL_SECONDS - 1
+    expired = asyncio.get_running_loop().time() - canonical_files._CACHE_TTL_SECONDS - 1
     canonical_files._cache_by_unique_id[UID] = (expired, record)
     canonical_files._cache_by_hash[HASH] = (expired, record)
 
