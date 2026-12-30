@@ -1,6 +1,7 @@
 """Distributed canonical-ingest leases must be released by their owner only."""
 
 import datetime
+from typing import Any, cast
 
 from pymongo.errors import DuplicateKeyError
 
@@ -40,7 +41,7 @@ class FakeClaimCollection:
 
 def make_db():
     db = Database.__new__(Database)
-    db.file_ingest_locks_col = FakeClaimCollection()
+    db.file_ingest_locks_col = cast(Any, FakeClaimCollection())
     return db
 
 
