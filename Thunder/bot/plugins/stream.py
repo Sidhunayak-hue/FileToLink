@@ -16,7 +16,7 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from Thunder.bot import StreamBot
 from Thunder.utils.bot_utils import (
-    gen_canonical_links, gen_links, is_admin, log_newusr, notify_own,
+    escape_markdown, gen_canonical_links, gen_links, is_admin, log_newusr, notify_own,
     reply_user_err, run_in_background, send_to_storage,
 )
 from Thunder.utils.canonical_files import get_or_create_canonical_file
@@ -70,6 +70,15 @@ async def fwd_media(m_msg: Message) -> Message | None:
         return None
 
 
+def _links_text(links: dict[str, Any]) -> str:
+    return MSG_LINKS.format(
+        file_name=escape_markdown(str(links["media_name"]), code=True),
+        file_size=escape_markdown(str(links["media_size"]), code=True),
+        download_link=escape_markdown(str(links["online_link"]), code=True),
+        stream_link=escape_markdown(str(links["stream_link"]), code=True),
+    )
+
+
 def get_link_buttons(links):
     return InlineKeyboardMarkup([[
         InlineKeyboardButton(MSG_BUTTON_STREAM_NOW, url=links['stream_link']),
@@ -100,7 +109,7 @@ async def send_channel_links(
     reply_to_message_id: int | None = None
 ):
     text = MSG_NEW_FILE_REQUEST.format(
-        source_info=source_info,
+        source_info=escape_markdown(source_info),
         id_=source_id,
         online_link=links['online_link'],
         stream_link=links['stream_link']
@@ -142,13 +151,9 @@ async def safe_delete_message(message: Message):
 
 async def send_dm_links(bot: Client, user_id: int, links: dict[str, Any], chat_title: str):
     try:
-        dm_text = MSG_DM_SINGLE_PREFIX.format(chat_title=chat_title) + "\n" + \
-                  MSG_LINKS.format(
-                      file_name=links['media_name'],
-                      file_size=links['media_size'],
-                      download_link=links['online_link'],
-                      stream_link=links['stream_link']
-                  )
+        dm_text = MSG_DM_SINGLE_PREFIX.format(
+            chat_title=escape_markdown(chat_title)
+        ) + "\n" + _links_text(links)
         await with_flood_retry(lambda: bot.send_message(
             chat_id=user_id,
             text=dm_text,
@@ -162,12 +167,7 @@ async def send_dm_links(bot: Client, user_id: int, links: dict[str, Any], chat_t
 
 async def send_link(msg: Message, links: dict[str, Any]):
     await with_flood_retry(lambda: msg.reply_text(
-        MSG_LINKS.format(
-            file_name=links['media_name'],
-            file_size=links['media_size'],
-            download_link=links['online_link'],
-            stream_link=links['stream_link']
-        ),
+        _links_text(links),
         quote=True,
         parse_mode=enums.ParseMode.MARKDOWN,
         disable_web_page_preview=True,
@@ -466,12 +466,7 @@ async def process_single(
         if notification_msg:
             result = await safe_edit_message(
                 notification_msg,
-                MSG_LINKS.format(
-                    file_name=links['media_name'],
-                    file_size=links['media_size'],
-                    download_link=links['online_link'],
-                    stream_link=links['stream_link']
-                ),
+                _links_text(links),
                 parse_mode=enums.ParseMode.MARKDOWN,
                 disable_web_page_preview=True,
                 reply_markup=get_link_buttons(links)
