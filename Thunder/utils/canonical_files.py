@@ -444,17 +444,6 @@ async def get_or_create_canonical_file(
                         )
                         if not replaced:
                             current_record = await get_file_by_unique_id(file_unique_id, primary=True)
-                            if current_record:
-                                try:
-                                    await stored_message.delete()
-                                except Exception as e:
-                                    logger.warning(
-                                        f"Failed to delete losing canonical copy {stored_message.id}: {e}",
-                                        exc_info=True,
-                                    )
-                                if await _is_canonical_record_valid(current_record, file_unique_id):
-                                    schedule_touch_file_record(current_record, reused=True)
-                                    return current_record, None, True
                             try:
                                 await stored_message.delete()
                             except Exception as e:
@@ -462,6 +451,11 @@ async def get_or_create_canonical_file(
                                     f"Failed to delete losing canonical copy {stored_message.id}: {e}",
                                     exc_info=True,
                                 )
+                            if current_record and await _is_canonical_record_valid(
+                                current_record, file_unique_id
+                            ):
+                                schedule_touch_file_record(current_record, reused=True)
+                                return current_record, None, True
                             continue
                     else:
                         await db.create_file_record(record)
