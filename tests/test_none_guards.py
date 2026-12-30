@@ -1128,7 +1128,8 @@ async def test_confirmed_stale_canonical_record_still_replaces_record(monkeypatc
 
     assert record is not None
     assert record["canonical_message_id"] == 88
-    assert stored_msg.id == expected_stored_msg.id
+    assert stored_msg is not None
+    assert stored_msg.id == 88
     assert reused is False
     assert len(replaced) == 1
     assert released == ["uid-1"]
