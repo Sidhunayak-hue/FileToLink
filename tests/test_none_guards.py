@@ -1,10 +1,11 @@
 """Optional-field guards and FloodWait edge cases."""
 import asyncio
+from types import SimpleNamespace
 from typing import cast
 
 import pytest
 from pyrogram.client import Client
-from pyrogram.enums import ChatType
+from pyrogram.enums import ChatMemberStatus, ChatType
 from pyrogram.errors import FloodPremiumWait, FloodWait
 from pyrogram.types import Chat, ChatPreview, Message, User
 
@@ -49,10 +50,15 @@ class FakeMessage:
         self.sender_chat = sender_chat
         self.id = 10
         self.replies = []
+        self.photo_replies = []
         self.deleted = False
 
     async def reply_text(self, text=None, **kwargs):
         self.replies.append(text)
+        return self
+
+    async def reply_photo(self, photo=None, caption=None, **kwargs):
+        self.photo_replies.append({"photo": photo, "caption": caption, "kwargs": kwargs})
         return self
 
     async def delete(self):
@@ -201,7 +207,8 @@ async def test_start_without_a_command_list_still_sends_the_welcome(monkeypatch)
     monkeypatch.setattr(common, "get_force_info", no_force_channel)
     msg = FakeMessage(command=None)
     await common.start_command(as_client(object()), as_message(msg))
-    assert msg.replies == [MSG_WELCOME.format(user_name="Unknown")]
+    assert msg.photo_replies[0]["caption"] == MSG_WELCOME.format(user_name="Unknown")
+    assert msg.replies == []
 
 
 async def test_dc_without_text_falls_back_to_the_sender(monkeypatch):
@@ -520,7 +527,7 @@ async def test_force_channel_check_sleeps_out_a_premium_wait(monkeypatch):
             calls.append((channel_id, user_id))
             if len(calls) == 1:
                 raise FloodPremiumWait(value=3)
-            return object()
+            return SimpleNamespace(status=ChatMemberStatus.MEMBER)
 
     async def fake_sleep(delay):
         slept.append(delay)
