@@ -36,3 +36,11 @@ def test_database_respects_explicit_uri_timeout(monkeypatch):
     database.Database("mongodb://localhost:27017/?timeoutMS=1250", "test")
 
     assert "timeoutMS" not in FakeMongoClient.instances[-1].kwargs
+
+def test_database_respects_blank_uri_timeout_option(monkeypatch):
+    FakeMongoClient.instances.clear()
+    monkeypatch.setattr(database, "AsyncMongoClient", FakeMongoClient)
+
+    database.Database("mongodb://localhost:27017/?timeoutMS=", "test")
+
+    assert "timeoutMS" not in FakeMongoClient.instances[-1].kwargs
