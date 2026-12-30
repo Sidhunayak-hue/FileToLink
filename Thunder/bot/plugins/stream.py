@@ -15,7 +15,10 @@ from pyrogram.errors import MessageDeleteForbidden, MessageIdInvalid, MessageNot
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from Thunder.bot import StreamBot
-from Thunder.utils.bot_utils import gen_canonical_links, gen_links, is_admin, log_newusr, notify_own, reply_user_err
+from Thunder.utils.bot_utils import (
+    gen_canonical_links, gen_links, is_admin, log_newusr, notify_own,
+    reply_user_err, run_in_background, send_to_storage,
+)
 from Thunder.utils.canonical_files import get_or_create_canonical_file
 from Thunder.utils.database import db
 from Thunder.utils.decorators import check_banned, get_shortener_status, require_token
@@ -58,11 +61,11 @@ MESSAGE_DELAY = 0.5
 
 async def fwd_media(m_msg: Message) -> Message | None:
     try:
-        return await with_flood_retry(lambda: m_msg.copy(chat_id=Var.BIN_CHANNEL))
+        return await send_to_storage(lambda: m_msg.copy(chat_id=Var.BIN_CHANNEL))
     except Exception as e:
         if "MEDIA_CAPTION_TOO_LONG" in str(e):
             logger.debug(f"MEDIA_CAPTION_TOO_LONG error, retrying without caption: {e}")
-            return await with_flood_retry(lambda: m_msg.copy(chat_id=Var.BIN_CHANNEL, caption=None))
+            return await send_to_storage(lambda: m_msg.copy(chat_id=Var.BIN_CHANNEL, caption=None))
         logger.error(f"Error fwd_media copy: {e}", exc_info=True)
         return None
 
@@ -103,13 +106,13 @@ async def send_channel_links(
         stream_link=links['stream_link']
     )
     if target_msg:
-        await with_flood_retry(lambda: target_msg.reply_text(
+        await send_to_storage(lambda: target_msg.reply_text(
             text,
             disable_web_page_preview=True,
             quote=True
         ))
     else:
-        await with_flood_retry(lambda: StreamBot.send_message(
+        await send_to_storage(lambda: StreamBot.send_message(
             chat_id=Var.BIN_CHANNEL,
             text=text,
             disable_web_page_preview=True,
@@ -360,21 +363,21 @@ async def channel_receive_handler(bot: Client, msg: Message):
                     ))
                 except Exception as e:
                     logger.error(f"Error editing notification message with links: {e}", exc_info=True)
-                    await send_channel_links(
+                    run_in_background(send_channel_links(
                         links,
                         source_info,
                         chat_id,
                         target_msg=stored_msg,
                         reply_to_message_id=reply_to_message_id
-                    )
+                    ))
             else:
-                await send_channel_links(
+                run_in_background(send_channel_links(
                     links,
                     source_info,
                     chat_id,
                     target_msg=stored_msg,
                     reply_to_message_id=reply_to_message_id
-                )
+                ))
 
             try:
                 await with_flood_retry(lambda: message.edit_reply_markup(reply_markup=get_link_buttons(links)))
@@ -483,13 +486,13 @@ async def process_single(
             source_info = source_chat.title or "Unknown Channel"
             source_id = source_chat.id
         if source_info and source_id:
-            await send_channel_links(
+            run_in_background(send_channel_links(
                 links,
                 source_info,
                 source_id,
                 target_msg=stored_msg,
                 reply_to_message_id=canonical_reply_id
-            )
+            ))
         if status_msg:
             await safe_delete_message(status_msg)
         return links
