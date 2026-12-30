@@ -112,7 +112,7 @@ async def test_midstream_recovery_is_bounded_when_all_clients_fail(monkeypatch):
         response = await client.get("/1")
         try:
             await asyncio.wait_for(response.read(), timeout=3)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             pytest.fail("stream response stayed open after all recovery attempts were exhausted")
         except Exception:
             pass
