@@ -216,10 +216,7 @@ async def test_parallel_sends_all_survive_a_busy_storage_channel(monkeypatch):
         sent.append(now)
         return make_message()
 
-    async def short_flood_sleep(_error):
-        return 0.11
-
-    monkeypatch.setattr(flood_wait, "flood_wait_seconds", short_flood_sleep)
+    monkeypatch.setattr(flood_wait, "flood_wait_seconds", lambda _error: 0.11)
     monkeypatch.setattr(bot_utils, "_storage_gate", asyncio.Lock())
     monkeypatch.setattr(stream, "StreamBot", SimpleNamespace(send_message=limited))
     message = cast(Message, make_message(copy=limited, reply_text=limited))
