@@ -1,7 +1,9 @@
 """Cross-client stream recovery must resume at the exact byte offset."""
 
+import asyncio
 from types import SimpleNamespace
 
+import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -109,7 +111,9 @@ async def test_midstream_recovery_is_bounded_when_all_clients_fail(monkeypatch):
     try:
         response = await client.get("/1")
         try:
-            await response.read()
+            await asyncio.wait_for(response.read(), timeout=3)
+        except asyncio.TimeoutError:
+            pytest.fail("stream response stayed open after all recovery attempts were exhausted")
         except Exception:
             pass
         assert response.status == 200
