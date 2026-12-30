@@ -106,7 +106,9 @@ _EPOCH = datetime.datetime.min.replace(tzinfo=datetime.UTC)
 def _normalize_updated_at(value: Any) -> datetime.datetime:
     if not isinstance(value, datetime.datetime):
         return _EPOCH
-    return value if value.tzinfo is not None else value.replace(tzinfo=datetime.UTC)
+    normalized = value if value.tzinfo is not None else value.replace(tzinfo=datetime.UTC)
+    # MongoDB BSON stores datetimes at millisecond precision; compare at that same precision.
+    return normalized.replace(microsecond=(normalized.microsecond // 1000) * 1000)
 
 
 def _record_updated_at(record: dict[str, Any]) -> datetime.datetime:
