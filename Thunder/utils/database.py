@@ -6,7 +6,7 @@ import secrets
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from pymongo import AsyncMongoClient, WriteConcern
+from pymongo import AsyncMongoClient, ReadPreference, WriteConcern
 from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.errors import ConfigurationError, DuplicateKeyError, InvalidURI
 
@@ -386,11 +386,23 @@ class Database:
             logger.error(f"Error in is_user_authorized for user {user_id}: {e}", exc_info=True)
             return False
 
-    async def get_file_by_unique_id(self, file_unique_id: str) -> dict[str, Any] | None:
+    async def get_file_by_unique_id(
+        self,
+        file_unique_id: str,
+        *,
+        primary: bool = False,
+        raise_on_error: bool = True,
+    ) -> dict[str, Any] | None:
+        collection = (
+            self.files_col.with_options(read_preference=ReadPreference.PRIMARY)
+            if primary else self.files_col
+        )
         try:
-            return await self.files_col.find_one({"file_unique_id": file_unique_id})
+            return await collection.find_one({"file_unique_id": file_unique_id})
         except Exception as e:
             logger.error(f"Error getting file by unique_id {file_unique_id}: {e}", exc_info=True)
+            if raise_on_error:
+                raise
             return None
 
     async def get_file_by_hash(
@@ -427,13 +439,23 @@ class Database:
             )
             raise
 
-    async def replace_file_record(self, file_record: dict[str, Any]) -> None:
+    async def replace_file_record(
+        self,
+        file_record: dict[str, Any],
+        *,
+        expected_canonical_message_id: int | None = None,
+    ) -> bool:
+        """Replace a stale canonical record only if it is still the expected version."""
+        query: dict[str, Any] = {"file_unique_id": file_record["file_unique_id"]}
+        if expected_canonical_message_id is not None:
+            query["canonical_message_id"] = expected_canonical_message_id
         try:
-            await self.files_col.replace_one(
-                {"file_unique_id": file_record["file_unique_id"]},
+            result = await self.files_col.replace_one(
+                query,
                 file_record,
-                upsert=True
+                upsert=expected_canonical_message_id is None,
             )
+            return bool(result.matched_count or result.upserted_id)
         except Exception as e:
             logger.error(
                 f"Error replacing canonical file record for {file_record.get('file_unique_id')}: {e}",
@@ -504,6 +526,29 @@ class Database:
                 raise
         except Exception as e:
             logger.error(f"Error acquiring ingest claim for {file_unique_id}: {e}", exc_info=True)
+            raise
+
+    async def renew_file_ingest_claim(
+        self,
+        file_unique_id: str,
+        owner_token: str,
+        *,
+        ttl_seconds: int = 60,
+    ) -> bool:
+        """Extend a distributed ingest lease only while this worker still owns it."""
+        now = datetime.datetime.now(datetime.UTC)
+        try:
+            result = await self.file_ingest_locks_col.update_one(
+                {
+                    "_id": file_unique_id,
+                    "owner_token": owner_token,
+                    "expires_at": {"$gt": now},
+                },
+                {"$set": {"expires_at": now + datetime.timedelta(seconds=ttl_seconds)}},
+            )
+            return bool(result.matched_count)
+        except Exception as e:
+            logger.error(f"Error renewing ingest claim for {file_unique_id}: {e}", exc_info=True)
             raise
 
     async def release_file_ingest_claim(self, file_unique_id: str, owner_token: str) -> bool:
