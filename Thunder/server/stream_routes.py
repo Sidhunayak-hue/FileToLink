@@ -8,6 +8,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import aclosing
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import quote, unquote
 
 from aiohttp import web
@@ -112,7 +113,7 @@ async def integration_stream_link(request: web.Request):
 SECURE_HASH_LENGTH = 6
 MAX_CONCURRENT_PER_CLIENT = 8
 OVERLOAD_RETRY_AFTER_SECONDS = 2
-RANGE_REGEX = re.compile(r"^bytes=(?P<start>\d*)-(?P<end>\d*)$")
+RANGE_SPEC_REGEX = re.compile(r"^(?P<start>[0-9]*)-(?P<end>[0-9]*)$")
 PATTERN_HASH_FIRST = re.compile(
     rf"^([a-zA-Z0-9_-]{{{SECURE_HASH_LENGTH}}})(\d+)(?:/.*)?$")
 VALID_HASH_REGEX = re.compile(r'^[a-zA-Z0-9_-]+$')
@@ -230,35 +231,73 @@ def get_content_disposition(query: Mapping[str, str]) -> str:
     return disposition if disposition in VALID_DISPOSITIONS else "attachment"
 
 
-def parse_range_header(range_header: str, file_size: int) -> tuple[int, int]:
-    if not range_header:
-        return 0, file_size - 1
+class RangeSelection(NamedTuple):
+    """Resolved byte range; partial is true only when a Range was honored."""
 
-    match = RANGE_REGEX.fullmatch(range_header)
-    if not match:
-        raise web.HTTPBadRequest(text=f"Invalid range header: {range_header}", headers=CORS_HEADERS)
+    start: int
+    end: int
+    partial: bool
+
+
+def _unsatisfiable_range(file_size: int) -> web.HTTPRequestRangeNotSatisfiable:
+    return web.HTTPRequestRangeNotSatisfiable(
+        headers={**CORS_HEADERS, "Content-Range": f"bytes */{file_size}"}
+    )
+
+
+def parse_range_header(range_header: str, file_size: int) -> RangeSelection:
+    """Resolve Range; clamp ends and ignore unknown units, multi-ranges and huge numbers."""
+    full = RangeSelection(0, file_size - 1, False)
+    if not range_header:
+        return full
+
+    unit, separator, spec = range_header.partition("=")
+    if not separator or unit.strip().lower() != "bytes":
+        return full
+
+    if "," in spec:
+        members = [part.strip() for part in spec.split(",") if part.strip()]
+        if not members:
+            raise web.HTTPBadRequest(
+                text=f"Invalid range header: {range_header}",
+                headers={**CORS_HEADERS, "X-Content-Type-Options": "nosniff"},
+            )
+        for member in members:
+            match = RANGE_SPEC_REGEX.fullmatch(member)
+            if not match or not any(match.groups()):
+                raise web.HTTPBadRequest(
+                    text=f"Invalid range header: {range_header}",
+                    headers={**CORS_HEADERS, "X-Content-Type-Options": "nosniff"},
+                )
+        return full
+
+    match = RANGE_SPEC_REGEX.fullmatch(spec.strip())
+    if not match or not any(match.groups()):
+        raise web.HTTPBadRequest(
+            text=f"Invalid range header: {range_header}",
+            headers={**CORS_HEADERS, "X-Content-Type-Options": "nosniff"},
+        )
 
     start_str = match.group("start")
     end_str = match.group("end")
+
     if start_str:
-        start = int(start_str)
-        end = int(end_str) if end_str else file_size - 1
-    else:
-        if not end_str:
-            raise web.HTTPBadRequest(text=f"Invalid range header: {range_header}", headers=CORS_HEADERS)
+        try:
+            start = int(start_str)
+            end = min(int(end_str), file_size - 1) if end_str else file_size - 1
+        except ValueError:
+            return full
+        if start >= file_size or start > end:
+            raise _unsatisfiable_range(file_size)
+        return RangeSelection(start, end, True)
+
+    try:
         suffix_len = int(end_str)
-        if suffix_len <= 0:
-            raise web.HTTPRequestRangeNotSatisfiable(
-                headers={**CORS_HEADERS, "Content-Range": f"bytes */{file_size}"})
-        start = max(file_size - suffix_len, 0)
-        end = file_size - 1
-
-    if start < 0 or end >= file_size or start > end:
-        raise web.HTTPRequestRangeNotSatisfiable(
-            headers={**CORS_HEADERS, "Content-Range": f"bytes */{file_size}"}
-        )
-
-    return start, end
+    except ValueError:
+        return full
+    if suffix_len <= 0:
+        raise _unsatisfiable_range(file_size)
+    return RangeSelection(max(file_size - suffix_len, 0), file_size - 1, True)
 
 
 def _retryable(e: StreamRetryable, text: str) -> web.HTTPServiceUnavailable:
@@ -346,11 +385,9 @@ async def _serve_media_response(
             if_range_values and if_range_values[0].strip() != etag
         ):
             range_header = ""
-    start, end = parse_range_header(range_header, file_size)
+    selection = parse_range_header(range_header, file_size)
+    start, end = selection.start, selection.end
     content_length = end - start + 1
-
-    if start == 0 and end == file_size - 1:
-        range_header = ""
 
     headers = {
         "Content-Type": mime_type,
@@ -368,11 +405,11 @@ async def _serve_media_response(
         "X-Content-Type-Options": "nosniff"
     }
 
-    if range_header:
+    if selection.partial:
         headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
 
     response = web.StreamResponse(
-        status=206 if range_header else 200,
+        status=206 if selection.partial else 200,
         headers=headers,
     )
 

@@ -66,24 +66,43 @@ class TestValidatePublicHash:
 
 class TestParseRangeHeader:
     def test_no_range_returns_whole_file(self):
-        assert parse_range_header("", 1000) == (0, 999)
+        assert parse_range_header("", 1000) == (0, 999, False)
 
     def test_explicit_range(self):
-        assert parse_range_header("bytes=100-199", 1000) == (100, 199)
+        assert parse_range_header("bytes=100-199", 1000) == (100, 199, True)
 
     def test_open_ended_range(self):
-        assert parse_range_header("bytes=500-", 1000) == (500, 999)
+        assert parse_range_header("bytes=500-", 1000) == (500, 999, True)
 
     def test_suffix_range(self):
-        assert parse_range_header("bytes=-100", 1000) == (900, 999)
+        assert parse_range_header("bytes=-100", 1000) == (900, 999, True)
 
-    def test_rejects_non_bytes_unit(self):
+    def test_unknown_unit_is_ignored(self):
+        assert parse_range_header("items=0-10", 1000) == (0, 999, False)
+
+    def test_end_is_clamped_to_file_size(self):
+        assert parse_range_header("bytes=100-5000", 1000) == (100, 999, True)
+
+    def test_full_length_range_is_still_partial(self):
+        assert parse_range_header("bytes=0-", 1000) == (0, 999, True)
+
+    def test_multi_range_is_ignored(self):
+        assert parse_range_header("bytes=0-10,20-30", 1000) == (0, 999, False)
+
+    def test_invalid_multi_range_member_is_rejected(self):
         with pytest.raises(web.HTTPBadRequest):
-            parse_range_header("items=0-10", 1000)
+            parse_range_header("bytes=0-10,broken", 1000)
 
     def test_rejects_start_past_end_of_file(self):
         with pytest.raises(web.HTTPRequestRangeNotSatisfiable):
             parse_range_header("bytes=2000-3000", 1000)
+
+    def test_rejects_zero_length_suffix(self):
+        with pytest.raises(web.HTTPRequestRangeNotSatisfiable):
+            parse_range_header("bytes=-0", 1000)
+
+    def test_huge_integer_is_ignored_instead_of_crashing(self):
+        assert parse_range_header(f"bytes={('9' * 5000)}-", 1000) == (0, 999, False)
 
 
 class TestContentDisposition:
