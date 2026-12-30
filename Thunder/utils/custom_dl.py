@@ -15,6 +15,7 @@ from pyrogram.errors import (
     FileReferenceInvalid,
     FloodPremiumWait,
     FloodWait,
+    RPCError,
 )
 from pyrogram.types import Message
 
@@ -39,6 +40,7 @@ from Thunder.vars import Var
 CHUNK_SIZE = 1024 * 1024
 MAX_FILE_REF_RETRIES = 2
 FILE_REFERENCE_ERRORS = (FileReferenceExpired, FileReferenceEmpty, FileReferenceInvalid)
+RETRYABLE_STREAM_ERRORS = (OSError, RPCError)
 
 
 def _advance_window(chunk_offset: int, chunk_limit: int, yielded_chunks: int) -> tuple[int, int, bool]:
@@ -76,6 +78,8 @@ class ByteStreamer:
                 break
             except FLOOD_WAIT_ERRORS as e:
                 await _wait_for_flood(e, budget, "get_message")
+            except RETRYABLE_STREAM_ERRORS as e:
+                raise StreamRetryable(2, f"Telegram did not answer ({type(e).__name__})") from e
             except Exception as e:
                 logger.debug(f"Error fetching message {message_id}: {e}", exc_info=True)
                 raise FileNotFound(f"Message {message_id} not found") from e
@@ -152,6 +156,8 @@ class ByteStreamer:
                 logger.debug(f"Error streaming media: {e}", exc_info=True)
                 if started_stream:
                     raise
+                if isinstance(e, RETRYABLE_STREAM_ERRORS):
+                    raise StreamRetryable(2, f"Telegram did not answer ({type(e).__name__})") from e
                 break
 
         raise FileNotFound(f"Unable to stream file: {last_error}") from last_error
