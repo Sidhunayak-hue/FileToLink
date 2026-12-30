@@ -72,10 +72,10 @@ async def fwd_media(m_msg: Message) -> Message | None:
 
 def _links_text(links: dict[str, Any]) -> str:
     return MSG_LINKS.format(
-        file_name=escape_markdown(str(links["media_name"]), code=True),
-        file_size=escape_markdown(str(links["media_size"]), code=True),
-        download_link=escape_markdown(str(links["online_link"]), code=True),
-        stream_link=escape_markdown(str(links["stream_link"]), code=True),
+        file_name=escape_markdown(str(links["media_name"]), code=True, html=False),
+        file_size=escape_markdown(str(links["media_size"]), code=True, html=False),
+        download_link=escape_markdown(str(links["online_link"]), code=True, html=False),
+        stream_link=escape_markdown(str(links["stream_link"]), code=True, html=False),
     )
 
 
@@ -152,7 +152,7 @@ async def safe_delete_message(message: Message):
 async def send_dm_links(bot: Client, user_id: int, links: dict[str, Any], chat_title: str):
     try:
         dm_text = MSG_DM_SINGLE_PREFIX.format(
-            chat_title=escape_markdown(chat_title)
+            chat_title=escape_markdown(chat_title, html=False)
         ) + "\n" + _links_text(links)
         await with_flood_retry(lambda: bot.send_message(
             chat_id=user_id,
