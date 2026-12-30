@@ -5,6 +5,7 @@ notifications that go to the owner or the log channel.
 """
 
 import asyncio
+import re
 from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any
 from urllib.parse import quote
@@ -56,12 +57,16 @@ async def send_to_storage(operation: Callable[[], Awaitable[Any]]) -> Any:
         return await with_flood_retry(operation)
 
 
-def escape_markdown(value: str, code: bool = False) -> str:
-    """Escape Telegram MarkdownV2 characters without changing the displayed text."""
+def escape_markdown(text: str, *, code: bool = False, html: bool = True) -> str:
+    """Escape text for wzgram Markdown messages without changing displayed content.
+
+    Pass html=False for text sent with ParseMode.MARKDOWN.
+    """
+    if html:
+        text = text.replace("&", "&amp;").replace("<", "&lt;")
     if code:
-        return value.replace("\\", "\\\\").replace("`", "\\`")
-    special = "_*[]()~`>#+-=|{}.!\\"
-    return "".join(f"\\{char}" if char in special else char for char in value)
+        return re.sub(r"[\\\\`>]", r"\\\\\\g<0>", text)
+    return re.sub(r"[\\\\`\\[\\]!>]|([*_~|-])(?=\\1)|(?<=([*_~|-]))\\2", r"\\\\\\g<0>", text)
 
 
 def quote_media_name(file_name: str) -> str:
