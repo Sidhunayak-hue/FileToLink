@@ -140,8 +140,14 @@ async def _run_broadcast(
 ) -> None:
     start_time = time.monotonic()
     try:
-        async with cursor:
+        try:
             await _send_to_all(source, cursor, mode, stats)
+        finally:
+            close_cursor = getattr(cursor, "close", None)
+            if callable(close_cursor):
+                close_result = close_cursor()
+                if close_result is not None:
+                    await close_result
         try:
             await with_flood_retry(lambda: status_msg.delete())
         except Exception as e:
