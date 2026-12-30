@@ -2,6 +2,8 @@
 
 import time
 
+import pytest
+
 from Thunder.bot import multi_clients, work_loads
 from Thunder.server import stream_routes as sr
 
