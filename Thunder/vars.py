@@ -17,6 +17,7 @@ from Thunder.utils.config_values import (
     str_token_env,
 )
 from Thunder.utils.logger import logger
+from Thunder.utils.tuning import auto_env_int, auto_stream_cap
 from Thunder.utils.public_host import (
     is_bind_address,
     platform_host_source,
@@ -46,6 +47,10 @@ class Var:
 
     SLEEP_THRESHOLD: int = int_env("SLEEP_THRESHOLD", 600, minimum=0)
     WORKERS: int = int_env("WORKERS", 8, minimum=1)
+    MAX_CONCURRENT_STREAMS_TOTAL: int = auto_env_int(
+        "MAX_CONCURRENT_STREAMS_TOTAL", auto_stream_cap(), minimum=0
+    )
+    MAX_CONCURRENT_CLIENT_STARTUPS: int = int_env("MAX_CONCURRENT_CLIENT_STARTUPS", 4, minimum=0)
 
     # A channel id is always negative; a positive value would resolve to a user
     # chat, and every upload would fail with a confusing copy error.
