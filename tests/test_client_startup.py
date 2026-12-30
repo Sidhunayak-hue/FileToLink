@@ -479,7 +479,9 @@ async def test_secondary_starts_run_concurrently(monkeypatch):
     monkeypatch.setattr(asyncio, "sleep", yielding_sleep)
 
     await clients_module.initialize_clients(preflight.Report())
-    assert state["peak"] == min(len(tokens), clients_module.Var.MAX_CONCURRENT_CLIENT_STARTUPS), "secondary startup must respect its concurrency limit"
+    assert state["peak"] == min(
+        len(tokens), clients_module.Var.MAX_CONCURRENT_CLIENT_STARTUPS
+    ), "secondary startup must respect its concurrency limit"
     assert sleeps == [], "concurrent starts need no pacing sleeps"
     assert sorted(clients_module.multi_clients) == [0, 1, 2, 3, 4, 5, 6]
 
