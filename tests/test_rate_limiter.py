@@ -523,3 +523,38 @@ async def test_executor_does_not_replay_batch_when_final_status_edit_floods(limi
     assert status.final_attempts == 2
     assert sleeps == [2]
     assert limiter.user_queue_counts == {}
+
+
+
+class TestPerUserQueueLimit:
+    async def test_one_user_cannot_fill_the_entire_queue(self, limiter, monkeypatch):
+        async def fake_find_one(query):
+            return None
+
+        monkeypatch.setattr(
+            "Thunder.utils.rate_limiter.db.authorized_users_col.find_one",
+            fake_find_one,
+        )
+        limiter.max_queue_size = 10
+        limiter.max_queue_per_user = 2
+
+        async def work():
+            pass
+
+        await limiter.add_to_queue(work, NON_OWNER_ID)
+        await limiter.add_to_queue(work, NON_OWNER_ID)
+        with pytest.raises(Exception, match="User queue limit reached"):
+            await limiter.add_to_queue(work, NON_OWNER_ID)
+        assert limiter.user_queue_counts[NON_OWNER_ID] == 2
+        assert len(limiter.request_queue) == 2
+
+    async def test_channel_posts_are_exempt_from_per_user_queue_limit(self, limiter):
+        limiter.max_queue_size = 10
+        limiter.max_queue_per_user = 1
+
+        async def work():
+            pass
+
+        await limiter.add_to_queue(work, -1001234567890)
+        await limiter.add_to_queue(work, -1001234567891)
+        assert len(limiter.request_queue) == 2

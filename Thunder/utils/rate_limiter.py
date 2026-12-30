@@ -29,6 +29,11 @@ class QueueFullError(Exception):
     pass
 
 
+class UserQueueFullError(QueueFullError):
+    """One user has reached their individual queued/in-flight request limit."""
+
+
+
 class RateLimiter:
     def __init__(self):
         self.request_queue: deque = deque()
@@ -62,6 +67,7 @@ class RateLimiter:
             self.max_requests_per_period = Var.MAX_FILES_PER_PERIOD
             self.rate_limit_period_seconds = Var.RATE_LIMIT_PERIOD_MINUTES * 60
             self.max_queue_size = Var.MAX_QUEUE_SIZE
+            self.max_queue_per_user = Var.MAX_QUEUE_PER_USER
             self.enabled = Var.RATE_LIMIT_ENABLED
             self.global_rate_limit_enabled = Var.GLOBAL_RATE_LIMIT
             self.max_global_requests_per_minute = Var.MAX_GLOBAL_REQUESTS_PER_MINUTE
@@ -81,6 +87,7 @@ class RateLimiter:
             self.max_requests_per_period = 5
             self.rate_limit_period_seconds = 60
             self.max_queue_size = 100
+            self.max_queue_per_user = 10
             self.enabled = False
             self.global_rate_limit_enabled = False
             self.max_global_requests_per_minute = 60
@@ -96,6 +103,9 @@ class RateLimiter:
             is_valid = False
         if self.max_queue_size <= 0:
             logger.error("Invalid MAX_QUEUE_SIZE: must be > 0.")
+            is_valid = False
+        if self.max_queue_per_user <= 0:
+            logger.error("Invalid MAX_QUEUE_PER_USER: must be > 0.")
             is_valid = False
         if self.global_rate_limit_enabled and self.max_global_requests_per_minute <= 0:
             logger.error("Invalid MAX_GLOBAL_REQUESTS_PER_MINUTE: must be > 0 when global rate limit is enabled.")
@@ -199,6 +209,10 @@ class RateLimiter:
             if self.is_shutdown:
                 raise RuntimeError("rate limiter is shut down")
             total_queued = len(self.request_queue) + len(self.priority_queue)
+            if user_id > 0 and self.user_queue_counts.get(user_id, 0) >= min(
+                self.max_queue_per_user, max(1, self.max_queue_size - 1)
+            ):
+                raise UserQueueFullError("User queue limit reached")
             if total_queued >= self.max_queue_size:
                 raise QueueFullError("Queue is full")
 
@@ -445,6 +459,10 @@ async def handle_rate_limited_request(bot: Client, message: Message, handler: Ca
     try:
         await rate_limiter.add_to_queue(handler, user_id, file_identifier, bot, message, *args, **kwargs)
         logger.debug(f"Request for user {user_id} queued.")
+    except UserQueueFullError:
+        logger.warning(f"Per-user queue limit reached for user {user_id}.")
+        if not is_channel:
+            await send_queue_full_message(bot, message, file_identifier)
     except QueueFullError:
         logger.warning(f"Queue full, request for user {user_id} rejected.")
         if not is_channel:
