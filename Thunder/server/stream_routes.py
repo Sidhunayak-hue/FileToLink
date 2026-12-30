@@ -148,11 +148,6 @@ def forget_client(client_id: int) -> None:
         del _file_affinity[message_id]
 
 
-def reset_selection_state() -> None:
-    """Clear transient affinity when the Telegram client pool is rebuilt."""
-    _file_affinity.clear()
-
-
 def _remember_affinity(message_id: int, client_id: int) -> None:
     _file_affinity[message_id] = client_id
     _file_affinity.move_to_end(message_id)
@@ -161,9 +156,10 @@ def _remember_affinity(message_id: int, client_id: int) -> None:
 
 
 def reset_selection_state() -> None:
-    """Reset transient stream selection state between lifecycle generations."""
+    """Reset transient stream selection and affinity state between lifecycle generations."""
     streamers.clear()
     client_rest_until.clear()
+    _file_affinity.clear()
 
 
 HEADERS_SENT_KEY = web.RequestKey("thunder_media_headers_sent", bool)
