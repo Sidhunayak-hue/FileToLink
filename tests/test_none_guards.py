@@ -684,7 +684,7 @@ async def test_broadcast_drain_and_delete_user_resilience(monkeypatch):
 
     monkeypatch.setattr(broadcast.db, "total_users_count", fake_count)
     monkeypatch.setattr(broadcast.db, "get_all_users", fake_cursor)
-    monkeypatch.setattr(broadcast.db, "is_user_authorized", fake_auth)
+    monkeypatch.setattr(broadcast.db, "is_user_authorized_strict", fake_auth)
     monkeypatch.setattr(broadcast.db, "delete_user", broken_delete)
 
     before_ids = set(broadcast.broadcast_ids)
