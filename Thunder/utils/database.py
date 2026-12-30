@@ -3,6 +3,7 @@
 import asyncio
 import datetime
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 from pymongo import AsyncMongoClient, WriteConcern
 from pymongo.asynchronous.collection import AsyncCollection
@@ -10,12 +11,23 @@ from pymongo.errors import ConfigurationError, DuplicateKeyError, InvalidURI
 
 from Thunder.utils.config_values import ConfigError
 from Thunder.utils.logger import logger
+from Thunder.utils.timeouts import DB_OPERATION_TIMEOUT_SECONDS
 from Thunder.vars import Var
 
 PREFLIGHT_COLLECTION = "_preflight"
 
+def _uri_has_timeout_ms(uri: str) -> bool:
+    try:
+        options = parse_qs(urlsplit(uri).query)
+    except ValueError:
+        return False
+    return any(key.lower() == "timeoutms" for key in options)
+
+
 class Database:
     def __init__(self, uri: str, database_name: str, *args, **kwargs):
+        if not _uri_has_timeout_ms(uri):
+            kwargs.setdefault("timeoutMS", int(DB_OPERATION_TIMEOUT_SECONDS * 1000))
         kwargs.setdefault("serverSelectionTimeoutMS", 10000)
         kwargs.setdefault("connectTimeoutMS", 20000)
         try:
