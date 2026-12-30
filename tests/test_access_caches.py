@@ -15,6 +15,12 @@ USER = 777
 
 
 class TestBanCache:
+    @pytest.fixture(autouse=True)
+    def clear_shared_ban_cache(self):
+        db.invalidate_ban_cache("user_id", USER)
+        yield
+        db.invalidate_ban_cache("user_id", USER)
+
     async def test_repeat_lookups_hit_the_database_once(self, monkeypatch):
         calls = []
 
