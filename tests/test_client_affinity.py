@@ -76,3 +76,39 @@ def test_affinity_cache_is_bounded_and_resettable(client_pool, monkeypatch):
     assert list(sr._file_affinity) == [2, 3]
     sr.reset_selection_state()
     assert not sr._file_affinity
+
+
+def test_slot_release_does_not_decrement_a_replacement_client(client_pool):
+    lease = sr._ClientLease(999)
+    client_id = lease.client_id
+    assert client_id is not None
+    original_client = multi_clients[client_id]
+    work_loads[client_id] = 5
+
+    multi_clients[client_id] = object()
+    lease.release()
+
+    assert multi_clients[client_id] is not original_client
+    assert work_loads[client_id] == 5
+
+
+def test_get_streamer_recreates_streamer_when_client_is_replaced(monkeypatch):
+    class FakeByteStreamer:
+        def __init__(self, client):
+            self.client = client
+
+    multi_clients.clear()
+    sr.streamers.clear()
+    monkeypatch.setattr(sr, "ByteStreamer", FakeByteStreamer)
+    first_client = object()
+    multi_clients[0] = first_client
+
+    first_streamer = sr.get_streamer(0)
+    second_client = object()
+    multi_clients[0] = second_client
+    second_streamer = sr.get_streamer(0)
+
+    assert first_streamer is not second_streamer
+    assert second_streamer.client is second_client
+    multi_clients.clear()
+    sr.streamers.clear()
