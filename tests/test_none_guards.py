@@ -430,7 +430,9 @@ def stub_single_pipeline(monkeypatch, *, stored_msg=None):
         alerts.append(text)
 
     async def fake_canonical(file_msg, forward):
-        return None, (stored_msg if stored_msg is not None else FakeMessage()), False
+        stored = stored_msg if stored_msg is not None else FakeMessage()
+        stored.document = SimpleNamespace(file_unique_id="test-uid", file_size=1, file_name="test.mkv")
+        return None, stored, False
 
     async def fake_gen_links(message, shortener=None):
         return {"media_name": "n", "media_size": "1 B",
