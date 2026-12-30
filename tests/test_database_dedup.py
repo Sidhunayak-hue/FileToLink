@@ -2,6 +2,7 @@
 from pymongo.errors import DuplicateKeyError
 
 from Thunder.utils.database import Database
+from Thunder.utils.ttl_cache import TTLCache
 
 
 class FakeCursor:
@@ -58,6 +59,10 @@ def make_db(users_col):
     """A Database with no client: only the collection attributes are used."""
     db = Database.__new__(Database)
     db.col = users_col
+    db._known_users = TTLCache(3600, 8192)
+    db._known_users_generation = 0
+    db._ban_cache = TTLCache(60, 4096)
+    db._ban_generation = 0
     for name in ("banned_users_col", "banned_channels_col", "token_col",
                  "authorized_users_col", "restart_message_col", "files_col",
                  "file_ingest_locks_col"):
