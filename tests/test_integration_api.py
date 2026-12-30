@@ -30,8 +30,8 @@ async def test_integration_stream_link_requires_api_key(monkeypatch):
 async def test_integration_stream_link_creates_canonical_link(monkeypatch):
     monkeypatch.setattr(Var, "INTEGRATION_API_KEY", "integration-secret")
     source_message = SimpleNamespace(empty=False)
-    fake_bot = SimpleNamespace(get_messages=AsyncMock(return_value=source_message))
-    monkeypatch.setattr(sr, "StreamBot", fake_bot)
+    fetch_source = AsyncMock(return_value=source_message)
+    monkeypatch.setattr(sr, "fetch_message", fetch_source)
     monkeypatch.setattr(sr, "get_media", lambda _message: object())
 
     record = {
@@ -65,7 +65,7 @@ async def test_integration_stream_link_creates_canonical_link(monkeypatch):
         "file_size": "1.00 KB",
         "reused": False,
     }
-    fake_bot.get_messages.assert_awaited_once_with(-100123, 42)
+    fetch_source.assert_awaited_once_with(sr.StreamBot, -100123, 42)
     create_file.assert_awaited_once()
     make_links.assert_awaited_once_with(
         file_name="sample.mp4",
