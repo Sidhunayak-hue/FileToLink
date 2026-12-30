@@ -75,7 +75,7 @@ async def test_midstream_failure_resumes_on_another_client_without_duplicate_byt
         assert body[2 * CHUNK :] == b"y" * (2 * CHUNK)
         assert first.closed is True
         assert second.closed is True
-        assert work_loads == {0: 0, 1: 0}
+        assert work_loads == {0: 0, 1: 0, 2: 0, 3: 0}
         assert sr._file_affinity[1] == 1
     finally:
         await client.close()
