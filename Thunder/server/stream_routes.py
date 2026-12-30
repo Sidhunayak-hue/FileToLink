@@ -167,9 +167,12 @@ HEADERS_SENT_KEY = web.RequestKey("thunder_media_headers_sent", bool)
 
 
 def get_streamer(client_id: int) -> ByteStreamer:
-    if client_id not in streamers:
-        streamers[client_id] = ByteStreamer(multi_clients[client_id])
-    return streamers[client_id]
+    client = multi_clients[client_id]
+    streamer = streamers.get(client_id)
+    if streamer is None or streamer.client is not client:
+        streamer = ByteStreamer(client)
+        streamers[client_id] = streamer
+    return streamer
 
 
 def parse_media_request(path: str) -> tuple[int, str]:
@@ -429,6 +432,7 @@ class _ClientLease:
             excluded=self.tried, affinity_key=self.affinity_key
         )
         self.client_id = client_id
+        self.client = multi_clients.get(client_id)
         self.streamer = streamer
         self.tried.add(client_id)
         work_loads[client_id] += 1
@@ -451,7 +455,12 @@ class _ClientLease:
             self.tried = {self.client_id}
 
     def release(self) -> None:
-        if self._active and self.client_id is not None and self.client_id in work_loads:
+        if (
+            self._active
+            and self.client_id is not None
+            and self.client_id in work_loads
+            and multi_clients.get(self.client_id) is self.client
+        ):
             work_loads[self.client_id] = max(0, work_loads[self.client_id] - 1)
         self._active = False
 
