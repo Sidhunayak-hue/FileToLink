@@ -5,7 +5,7 @@ import pytest
 from pyrogram.errors import FloodWait
 
 from Thunder.bot import cleanup_registry, multi_clients
-from Thunder.bot.clients import cleanup_clients
+from Thunder.bot.clients import _remove_routing, cleanup_clients
 from Thunder.utils import flood_wait
 
 
@@ -199,3 +199,22 @@ async def test_closes_unconnected_client_storage():
     assert client.storage.close_calls == 1
     assert client.storage.conn is None
     assert 1 not in cleanup_registry
+
+
+
+def test_removing_a_client_discards_its_streamer_state(monkeypatch):
+    import importlib
+
+    stream_routes = importlib.import_module("Thunder.server.stream_routes")
+    forgotten = []
+    monkeypatch.setattr(stream_routes, "forget_client", lambda client_id: forgotten.append(client_id))
+    client = FakeClient(initialized=False)
+    multi_clients[7] = client
+    from Thunder.bot import work_loads
+    work_loads[7] = 3
+
+    _remove_routing(7)
+
+    assert 7 not in multi_clients
+    assert 7 not in work_loads
+    assert forgotten == [7]
