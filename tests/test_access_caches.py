@@ -96,6 +96,7 @@ class TestForceChannelCache:
 
     @pytest.fixture
     def channel(self, monkeypatch):
+        force_channel._member_cache.clear()
         monkeypatch.setattr(Var, "FORCE_CHANNEL_ID", -100123)
         replies = []
 
@@ -103,7 +104,8 @@ class TestForceChannelCache:
             replies.append(args)
 
         monkeypatch.setattr(force_channel, "_reply_join_prompt", reply)
-        return replies
+        yield replies
+        force_channel._member_cache.clear()
 
     @staticmethod
     def _client(statuses):
@@ -148,6 +150,7 @@ class TestForceChannelCache:
 ])
 async def test_database_outage_costs_one_timeout(monkeypatch, tokens_on, shorten, ban_cached, reads):
     """Regression: a prefetch and the check after it each waited for the database to time out."""
+    db._ban_cache.pop(("user_id", USER))
     from Thunder.bot.plugins import stream
 
     db.invalidate_ban_cache("user_id", USER)
@@ -172,6 +175,7 @@ async def test_database_outage_costs_one_timeout(monkeypatch, tokens_on, shorten
     result = await stream.validate_request_common(cast(Any, None), cast(Any, message))
     assert result is (None if tokens_on else shorten)
     assert len(calls) == reads
+    db._ban_cache.pop(("user_id", USER))
 
 
 class TestChannelBanCache:
@@ -208,6 +212,7 @@ class TestKnownUsers:
     @pytest.fixture
     def users(self, monkeypatch):
         """A users collection that counts its calls."""
+        db._known_users.clear()
         rows, calls = set(), []
 
         async def update_one(query, *_args, **_kwargs):
@@ -225,7 +230,8 @@ class TestKnownUsers:
 
         monkeypatch.setattr(db, "col", SimpleNamespace(
             update_one=update_one, find_one=find_one, delete_one=delete_one))
-        return calls
+        yield calls
+        db._known_users.clear()
 
     async def test_a_known_user_costs_no_database_call(self, users):
         assert [await db.add_user(USER) for _ in range(3)] == [True, False, False]
