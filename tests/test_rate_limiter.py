@@ -453,7 +453,7 @@ async def test_executor_does_not_replay_batch_when_final_status_edit_floods(limi
     from typing import cast
 
     from pyrogram.client import Client
-    from pyrogram.enums import ChatType, MessageMediaType
+    from pyrogram.enums import ChatType
     from pyrogram.types import Message
 
     from Thunder.bot.plugins import stream
@@ -490,7 +490,7 @@ async def test_executor_does_not_replay_batch_when_final_status_edit_floods(limi
 
     class BatchBot:
         async def get_messages(self, _chat_id, batch_ids):
-            return [Message(id=mid, media=MessageMediaType.DOCUMENT) for mid in batch_ids]
+            return [SimpleNamespace(id=mid, document=object()) for mid in batch_ids]
 
     async def fake_process_single(*_args, **_kwargs):
         return {"online_link": "https://example.invalid/file"}
