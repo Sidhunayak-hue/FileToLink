@@ -345,7 +345,7 @@ class Database:
                 },
                 upsert=True
             )
-            logger.debug(f"Saved main token {token_value} for user {user_id} with activated status {activated}.")
+            logger.debug(f"Saved main token for user {user_id} with activated status {activated}.")
         except Exception as e:
             logger.error(f"Error saving main token for user {user_id}: {e}", exc_info=True)
             raise

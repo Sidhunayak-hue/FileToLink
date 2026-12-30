@@ -347,3 +347,11 @@ def test_library_errors_reach_the_log_file_without_secrets(tmp_path):
     assert "pyrogram.dispatcher - ERROR - handler failed for ***" in log_text
     assert "routine detail" not in log_text + result.stdout
     assert token not in log_text + result.stdout + result.stderr
+
+
+
+def test_redacts_integration_api_key(monkeypatch):
+    monkeypatch.setenv("INTEGRATION_API_KEY", "sensitive-integration-key")
+    assert "sensitive-integration-key" not in redact_secrets(
+        "request failed with key sensitive-integration-key"
+    )

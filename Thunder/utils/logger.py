@@ -28,7 +28,12 @@ _fallback_log_dir = os.path.join(tempfile.gettempdir(), "thunder", "logs")
 LOG_DIR, _ = clean_env_str(os.getenv("LOG_DIR"), _default_log_dir)
 LOG_FILE = os.path.join(LOG_DIR, "bot.txt")
 
-_SECRET_ENV_KEYS = ("API_HASH", "URL_SHORTENER_API_KEY", "CONFIG_ENV_B64")
+_SECRET_ENV_KEYS = (
+    "API_HASH",
+    "URL_SHORTENER_API_KEY",
+    "INTEGRATION_API_KEY",
+    "CONFIG_ENV_B64",
+)
 _SENSITIVE_URI_PARAMS = (
     "session_token",
     "aws_session_token",

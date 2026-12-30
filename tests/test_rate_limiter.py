@@ -603,9 +603,10 @@ async def test_inflight_auth_lookup_does_not_restore_invalidated_cache(limiter, 
     authorized = True
 
     async def fake_find_one(_query):
+        result = authorized
         started.set()
         await release.wait()
-        return {"user_id": NON_OWNER_ID} if authorized else None
+        return {"user_id": NON_OWNER_ID} if result else None
 
     monkeypatch.setattr(
         "Thunder.utils.rate_limiter.db.authorized_users_col.find_one",
