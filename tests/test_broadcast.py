@@ -23,6 +23,9 @@ class Cursor:
     async def __aexit__(self, *_exc):
         self.closed = True
 
+    def close(self):
+        self.closed = True
+
     async def __aiter__(self):
         for user_id in range(1, self.users + 1):
             yield {"id": user_id}
