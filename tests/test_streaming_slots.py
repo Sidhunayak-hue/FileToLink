@@ -372,3 +372,58 @@ async def test_failover_does_not_retry_after_response_headers(server):
     assert second.stream_calls == []
     assert work_loads[0] == 0
     assert work_loads[1] == 0
+
+
+
+async def test_media_etag_conditional_get_returns_304_without_streaming(server):
+    base, holder = server
+    async with aiohttp.ClientSession() as session:
+        async with session.get(base) as response:
+            await response.read()
+            assert response.status == 200
+            etag = response.headers["ETag"]
+        assert etag.startswith('"') and etag.endswith('"')
+
+        holder["streamer"] = FakeStreamer()
+        async with session.get(base, headers={"If-None-Match": f"W/{etag}"}) as response:
+            body = await response.read()
+            assert response.status == 304
+            assert body == b""
+            assert response.headers["ETag"] == etag
+    assert holder["streamer"].stream_calls == []
+    await wait_for_release()
+
+
+async def test_if_range_controls_partial_response(server):
+    base, _holder = server
+    async with aiohttp.ClientSession() as session:
+        async with session.get(base) as response:
+            await response.read()
+            etag = response.headers["ETag"]
+
+        async with session.get(
+            base, headers={"Range": "bytes=100-199", "If-Range": etag}
+        ) as response:
+            body = await response.read()
+            assert response.status == 206
+            assert len(body) == 100
+
+        async with session.get(
+            base, headers={"Range": "bytes=100-199", "If-Range": '"stale-validator"'}
+        ) as response:
+            body = await response.read()
+            assert response.status == 200
+            assert len(body) == FILE_SIZE
+    await wait_for_release()
+
+
+async def test_head_ignores_range_and_returns_full_representation(server):
+    base, holder = server
+    async with aiohttp.ClientSession() as session:
+        async with session.head(base, headers={"Range": "bytes=100-199"}) as response:
+            assert response.status == 200
+            assert response.headers["Content-Length"] == str(FILE_SIZE)
+            assert "Content-Range" not in response.headers
+            assert response.headers.get("ETag")
+    assert holder["streamer"].stream_calls == []
+    await wait_for_release()

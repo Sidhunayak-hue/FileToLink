@@ -1,5 +1,6 @@
 """HTTP downloads, Range streaming, and player pages."""
 import gzip
+import hashlib
 import hmac
 import re
 import secrets
@@ -121,8 +122,8 @@ VALID_DISPOSITIONS = {"inline", "attachment"}
 CORS_HEADERS = {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
-    "Access-Control-Allow-Headers": "Range, Content-Type, *",
-    "Access-Control-Expose-Headers": "Content-Length, Content-Range, Content-Disposition",
+    "Access-Control-Allow-Headers": "Range, Content-Type, If-None-Match, If-Range",
+    "Access-Control-Expose-Headers": "Content-Length, Content-Range, Content-Disposition, ETag, Accept-Ranges",
 }
 
 streamers = {}
@@ -285,6 +286,29 @@ def _resolve_filename(file_info: dict, mime_type: str) -> str:
     return f"file_{secrets.token_hex(4)}.{ext}"
 
 
+def _media_etag(file_info: dict, disposition: str) -> str:
+    """Build a stable validator from the Telegram file identity and representation."""
+    unique_id = _resolve_unique_id(file_info)
+    value = hashlib.sha256(f"{unique_id}:{disposition}".encode("utf-8")).hexdigest()
+    return f'"{value}"'
+
+
+def _if_none_match_matches(request: web.Request, etag: str) -> bool:
+    """Match If-None-Match using weak comparison, including wildcard and tag lists."""
+    for header in request.headers.getall("If-None-Match", ()):
+        value = header.strip()
+        if value == "*":
+            return True
+        # Split only on commas outside quoted entity tags.
+        for candidate in re.findall(r'(?:W/)?"[^"\\]*"|[^,]+', value):
+            candidate = candidate.strip()
+            if candidate.startswith("W/"):
+                candidate = candidate[2:].strip()
+            if candidate == etag:
+                return True
+    return False
+
+
 async def _serve_media_response(
     request: web.Request,
     *,
@@ -297,16 +321,36 @@ async def _serve_media_response(
     if file_size <= 0:
         raise FileNotFound("File size is reported as zero or unavailable.")
 
-    range_header = request.headers.get("Range", "")
+    mime_type = file_info.get('mime_type') or 'application/octet-stream'
+    filename = _resolve_filename(file_info, mime_type)
+    disposition = get_content_disposition(request.query)
+    etag = _media_etag(file_info, disposition)
+
+    # Conditional validation takes precedence over Range (RFC 9110).
+    if _if_none_match_matches(request, etag):
+        return web.Response(
+            status=304,
+            headers={
+                "ETag": etag,
+                "Cache-Control": "public, max-age=31536000",
+                **CORS_HEADERS,
+            },
+        )
+
+    # Range applies to GET only. HEAD always describes the full representation.
+    range_header = "" if request.method == "HEAD" else request.headers.get("Range", "")
+    if range_header:
+        if_range_values = request.headers.getall("If-Range", ())
+        # If-Range requires a single strong validator; dates and weak tags do not match.
+        if len(if_range_values) > 1 or (
+            if_range_values and if_range_values[0].strip() != etag
+        ):
+            range_header = ""
     start, end = parse_range_header(range_header, file_size)
     content_length = end - start + 1
 
     if start == 0 and end == file_size - 1:
         range_header = ""
-
-    mime_type = file_info.get('mime_type') or 'application/octet-stream'
-    filename = _resolve_filename(file_info, mime_type)
-    disposition = get_content_disposition(request.query)
 
     headers = {
         "Content-Type": mime_type,
@@ -314,6 +358,7 @@ async def _serve_media_response(
         "Content-Disposition": (
             f"{disposition}; filename*=UTF-8''{quote(filename, safe='')}"),
         "Accept-Ranges": "bytes",
+        "ETag": etag,
         "Cache-Control": "public, max-age=31536000",
         "Connection": "keep-alive",
         "Access-Control-Allow-Origin": "*",
