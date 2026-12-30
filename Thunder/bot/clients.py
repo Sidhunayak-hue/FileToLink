@@ -2,6 +2,7 @@
 
 import asyncio
 import inspect
+import sys
 from functools import partial
 
 from pyrogram import Client
@@ -49,6 +50,11 @@ async def close_client_storage(client) -> None:
 def _remove_routing(client_id: int) -> None:
     multi_clients.pop(client_id, None)
     work_loads.pop(client_id, None)
+    # Avoid a module-level import cycle: stream_routes imports this client pool.
+    stream_routes = sys.modules.get("Thunder.server.stream_routes")
+    forget_client = getattr(stream_routes, "forget_client", None)
+    if callable(forget_client):
+        forget_client(client_id)
 
 
 def _retain_for_cleanup(client_id: int, client) -> None:

@@ -130,6 +130,22 @@ CORS_HEADERS = {
 }
 
 streamers = {}
+CLIENT_REST_SECONDS = 60
+MAX_CLIENT_FAILOVER_ATTEMPTS = 3
+client_rest_until: dict[int, float] = {}
+
+
+def forget_client(client_id: int) -> None:
+    """Drop cached stream state when a Telegram client leaves the pool."""
+    streamers.pop(client_id, None)
+    client_rest_until.pop(client_id, None)
+
+
+def reset_selection_state() -> None:
+    """Reset transient stream selection state between lifecycle generations."""
+    streamers.clear()
+    client_rest_until.clear()
+
 
 HEADERS_SENT_KEY = web.RequestKey("thunder_media_headers_sent", bool)
 
@@ -164,38 +180,45 @@ def validate_public_hash(public_hash: str) -> str:
     return secure_hash
 
 
-def select_optimal_client() -> tuple[int, ByteStreamer]:
-    if not work_loads:
-        # Transient, like the saturated case below: a 500 implies a broken
-        # origin when the right answer is to retry.
-        raise web.HTTPServiceUnavailable(
-            text=("No available clients to handle the request. "
-                  "Please try again later."),
-            headers={
-                **CORS_HEADERS,
-                "Retry-After": str(OVERLOAD_RETRY_AFTER_SECONDS),
-            },
-        )
-
+def select_optimal_client(excluded: set[int] | None = None) -> tuple[int, ByteStreamer]:
+    excluded = excluded or set()
+    now = time.monotonic()
     available_clients = [
         (cid, load) for cid, load in work_loads.items()
-        if load < MAX_CONCURRENT_PER_CLIENT]
+        if cid not in excluded
+        and load < MAX_CONCURRENT_PER_CLIENT
+        and client_rest_until.get(cid, 0.0) <= now
+    ]
 
     if not available_clients:
-        loads = list(work_loads.values())
-        load_range = f"~{min(loads)}–{max(loads)}" if min(loads) != max(loads) else f"~{min(loads)}"
-        raise web.HTTPServiceUnavailable(
-            text=(
+        candidates = [
+            (cid, load) for cid, load in work_loads.items()
+            if cid not in excluded and load < MAX_CONCURRENT_PER_CLIENT
+        ]
+        if candidates:
+            retry_after = max(
+                1,
+                round(min(client_rest_until.get(cid, now) for cid, _load in candidates) - now),
+            )
+            raise web.HTTPServiceUnavailable(
+                text="Telegram clients are temporarily recovering. Please retry shortly.",
+                headers={**CORS_HEADERS, "Retry-After": str(retry_after)},
+            )
+        if not work_loads:
+            message = "No available clients to handle the request. Please try again later."
+        else:
+            loads = list(work_loads.values())
+            load_range = f"~{min(loads)}–{max(loads)}" if min(loads) != max(loads) else f"~{min(loads)}"
+            message = (
                 "All Telegram clients are currently at capacity "
                 f"({load_range} active streams). Please retry shortly."
-            ),
-            headers={
-                **CORS_HEADERS,
-                "Retry-After": str(OVERLOAD_RETRY_AFTER_SECONDS),
-            },
+            )
+        raise web.HTTPServiceUnavailable(
+            text=message,
+            headers={**CORS_HEADERS, "Retry-After": str(OVERLOAD_RETRY_AFTER_SECONDS)},
         )
 
-    client_id = min(available_clients, key=lambda x: x[1])[0]
+    client_id = min(available_clients, key=lambda item: (item[1], item[0]))[0]
     return client_id, get_streamer(client_id)
 
 
@@ -582,46 +605,67 @@ async def _deliver_media(
     label: str,
     serve: Callable[[ByteStreamer], Awaitable[web.StreamResponse]],
 ) -> web.StreamResponse:
-    client_id: int | None = None
-    try:
-        client_id, streamer = select_optimal_client()
+    tried: set[int] = set()
+    last_retryable: StreamRetryable | None = None
+    max_attempts = min(MAX_CLIENT_FAILOVER_ATTEMPTS, len(work_loads))
+
+    for _attempt in range(max_attempts):
+        try:
+            client_id, streamer = select_optimal_client(excluded=tried)
+        except web.HTTPServiceUnavailable:
+            if last_retryable is not None:
+                break
+            raise
+
+        tried.add(client_id)
         work_loads[client_id] += 1
-        return await serve(streamer)
-    except StreamThrottled as e:
-        if request.get(HEADERS_SENT_KEY):
-            logger.debug(f"{label} stream throttled after headers sent: {e}")
+        try:
+            return await serve(streamer)
+        except (StreamThrottled, StreamRetryable) as e:
+            if request.get(HEADERS_SENT_KEY):
+                logger.debug(f"{label} stream failed after headers sent on client {client_id}: {e}")
+                raise
+            client_rest_until[client_id] = time.monotonic() + CLIENT_REST_SECONDS
+            last_retryable = e
+            logger.warning(
+                f"{label} stream setup failed on Telegram client {client_id}; "
+                f"trying another client ({len(tried)}/{max_attempts}): {e}"
+            )
+            continue
+        except (InvalidHash, FileNotFound) as e:
+            if request.get(HEADERS_SENT_KEY):
+                logger.debug(f"{label} stream raised {type(e).__name__} after headers sent: {e}")
+                raise
+            logger.debug(f"{label} client error: {type(e).__name__} - {e}", exc_info=True)
+            raise web.HTTPNotFound(text="Resource not found", headers=CORS_HEADERS) from e
+        except web.HTTPException:
+            if request.get(HEADERS_SENT_KEY):
+                raise
             raise
-        logger.warning(f"Telegram throttle in {label} stream: {e}")
-        raise _retryable(e, "Telegram is throttling this file; retry shortly.") from e
-    except StreamRetryable as e:
-        if request.get(HEADERS_SENT_KEY):
-            logger.debug(f"{label} stream unavailable after headers sent: {e}")
-            raise
-        logger.warning(f"Telegram stream unavailable in {label} stream: {e}")
-        raise _retryable(e, "Telegram could not prepare this file; retry shortly.") from e
-    except (InvalidHash, FileNotFound) as e:
-        if request.get(HEADERS_SENT_KEY):
-            logger.debug(f"{label} stream raised {type(e).__name__} after headers sent: {e}")
-            raise
-        logger.debug(f"{label} client error: {type(e).__name__} - {e}", exc_info=True)
-        raise web.HTTPNotFound(text="Resource not found", headers=CORS_HEADERS) from e
-    except web.HTTPException as e:
-        if request.get(HEADERS_SENT_KEY):
-            raise
-        logger.warning(f"HTTP exception in {label} stream: {e}")
-        raise
-    except Exception as e:
-        if request.get(HEADERS_SENT_KEY):
-            logger.debug(f"{label} stream failed after headers sent: {type(e).__name__} - {e}")
-            raise
-        error_id = secrets.token_hex(6)
-        logger.error(f"{label} stream error {error_id}: {e}", exc_info=True)
-        raise web.HTTPInternalServerError(
-            text=f"Server error during streaming: {error_id}",
-            headers=CORS_HEADERS) from e
-    finally:
-        if client_id is not None and client_id in work_loads:
-            work_loads[client_id] -= 1
+        except Exception as e:
+            if request.get(HEADERS_SENT_KEY):
+                logger.debug(f"{label} stream failed after headers sent: {type(e).__name__} - {e}")
+                raise
+            error_id = secrets.token_hex(6)
+            logger.error(f"{label} stream error {error_id}: {e}", exc_info=True)
+            raise web.HTTPInternalServerError(
+                text=f"Server error during streaming: {error_id}",
+                headers=CORS_HEADERS) from e
+        finally:
+            if client_id in work_loads:
+                work_loads[client_id] = max(0, work_loads[client_id] - 1)
+
+    if last_retryable is not None:
+        if isinstance(last_retryable, StreamThrottled):
+            message = "Telegram is throttling this file; retry shortly."
+        else:
+            message = "Telegram could not prepare this file; retry shortly."
+        raise _retryable(last_retryable, message) from last_retryable
+
+    raise web.HTTPServiceUnavailable(
+        text="No healthy Telegram clients are currently available. Please retry shortly.",
+        headers={**CORS_HEADERS, "Retry-After": str(OVERLOAD_RETRY_AFTER_SECONDS)},
+    )
 
 
 @routes.get(r"/f/{secure_hash}/{name:.+}", allow_head=True)

@@ -1,4 +1,5 @@
 """Mid-stream FloodWait/FloodPremiumWait resume and windowing behaviour of ByteStreamer."""
+import asyncio
 from typing import cast
 
 import pytest
@@ -83,6 +84,7 @@ class FloodingClient:
         fetch_errors=(),
         fetch_doc_ids=(),
         stream_errors=(),
+        stall_after=(),
     ):
         self.total_chunks = total_chunks
         self.floods_after = list(floods_after)
@@ -91,6 +93,7 @@ class FloodingClient:
         self.fetch_errors = list(fetch_errors)
         self.fetch_doc_ids = list(fetch_doc_ids)
         self.stream_errors = list(stream_errors)
+        self.stall_after = list(stall_after)
         self.limit_flooded = False
         self.closed = False
         self.calls = []
@@ -136,6 +139,9 @@ class FloodingClient:
         end = self.total_chunks if limit == 0 else min(self.total_chunks, offset + limit)
         delivered = 0
         for index in range(offset, end):
+            if self.stall_after and delivered == self.stall_after[0]:
+                self.stall_after.pop(0)
+                await asyncio.Future()  # wait_for() must cancel and close this stalled iterator
             if self.stream_errors and delivered == self.stream_errors[0][0]:
                 _, err = self.stream_errors.pop(0)
                 raise err
@@ -431,3 +437,31 @@ async def test_closing_the_stream_early_closes_the_inner_one(sleeps):
     await stream.aclose()
 
     assert client.closed is True
+
+
+
+async def test_mid_stream_idle_timeout_resumes_at_the_next_chunk(monkeypatch, sleeps):
+    from Thunder.utils import custom_dl
+
+    monkeypatch.setattr(custom_dl, "STREAM_CHUNK_IDLE_TIMEOUT_SECONDS", 0.01)
+    client = FloodingClient(6, stall_after=[2])
+
+    got = [chunk async for chunk in streamer_for(client).stream_file(media())]
+
+    assert got == [f"chunk-{i}" for i in range(6)]
+    assert client.calls == [(0, 0), (2, 0)]
+    assert client.closed is True
+    assert sleeps == []
+
+
+async def test_idle_timeout_before_first_chunk_is_retryable(monkeypatch, sleeps):
+    from Thunder.utils import custom_dl
+
+    monkeypatch.setattr(custom_dl, "STREAM_CHUNK_IDLE_TIMEOUT_SECONDS", 0.01)
+    client = FloodingClient(6, stall_after=[0])
+
+    with pytest.raises(StreamRetryable, match="stalled before the first chunk"):
+        [chunk async for chunk in streamer_for(client).stream_file(media())]
+
+    assert client.calls == [(0, 0)]
+    assert sleeps == []

@@ -76,6 +76,7 @@ async def server(monkeypatch):
     monkeypatch.setattr(sr, "validate_public_hash", lambda h: "a" * 20)
     holder = {
         "streamer": FakeStreamer(),
+        "streamers": {0: FakeStreamer()},
         "canonical_record": {
             "canonical_message_id": 1,
             "file_size": FILE_SIZE,
@@ -89,11 +90,13 @@ async def server(monkeypatch):
         return holder["canonical_record"]
 
     monkeypatch.setattr(sr, "get_file_by_hash", fake_get_file_by_hash)
-    monkeypatch.setattr(sr, "get_streamer", lambda client_id: holder["streamer"])
+    monkeypatch.setattr(sr, "get_streamer", lambda client_id: holder["streamer"] if client_id == 0 else holder["streamers"][client_id])
 
     work_loads.clear()
     multi_clients.clear()
+    sr.client_rest_until.clear()
     work_loads[0] = 0
+    multi_clients[0] = object()
 
     app = web.Application()
     app.add_routes(sr.routes)
@@ -106,6 +109,7 @@ async def server(monkeypatch):
     yield f"http://127.0.0.1:{port}/1234567890abcdef", holder
 
     await runner.cleanup()
+    sr.client_rest_until.clear()
 
 
 async def wait_for_release():
@@ -314,3 +318,48 @@ async def test_capacity_limit_does_not_touch_counter(server):
         async with session.get(base) as response:
             assert response.status == 503
     assert work_loads[0] == sr.MAX_CONCURRENT_PER_CLIENT
+
+
+
+async def test_pre_payload_failure_fails_over_to_another_telegram_client(server):
+    base, holder = server
+    first = FakeStreamer("stale_stream_start")
+    second = FakeStreamer("ok")
+    holder["streamer"] = first
+    holder["streamers"] = {1: second}
+    multi_clients[1] = object()
+    work_loads[1] = 0
+    holder["streamer"] = first
+
+    async with aiohttp.ClientSession() as session:
+        async with session.get(base) as response:
+            body = await response.read()
+            assert response.status == 200
+            assert len(body) == FILE_SIZE
+
+    await wait_for_release()
+    assert first.closed is True
+    assert second.closed is True
+    assert work_loads[0] == 0
+    assert work_loads[1] == 0
+    assert 0 in sr.client_rest_until
+
+
+async def test_failover_does_not_retry_after_response_headers(server):
+    base, holder = server
+    first = FakeStreamer("throttled_mid")
+    second = FakeStreamer("ok")
+    holder["streamer"] = first
+    holder["streamers"] = {1: second}
+    multi_clients[1] = object()
+    work_loads[1] = 0
+
+    async with aiohttp.ClientSession() as session:
+        with pytest.raises(aiohttp.ClientPayloadError):
+            async with session.get(base) as response:
+                await response.read()
+
+    await wait_for_release()
+    assert second.stream_calls == []
+    assert work_loads[0] == 0
+    assert work_loads[1] == 0
