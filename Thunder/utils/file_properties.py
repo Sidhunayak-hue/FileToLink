@@ -4,6 +4,7 @@ Every media type nests its metadata differently, so these helpers give the rest
 of the code one shape to work with.
 """
 
+import asyncio
 from collections.abc import Sequence
 from datetime import datetime as dt
 from typing import Any
