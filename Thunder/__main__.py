@@ -23,18 +23,24 @@ except (ImportError, OSError, RuntimeError):
     LOOP = asyncio.new_event_loop()
 asyncio.set_event_loop(LOOP)
 
+# Load environment settings and WZGram tuning before importing Pyrogram,
+# whose client module initializes the Telegram transport configuration.
+from Thunder.utils.config_values import (
+    ConfigError,
+    load_config_env,
+    render_config_error,
+    resolve_config_file,
+)
+from Thunder.utils.tuning import apply_auto_read_ahead
+
+load_config_env()
+apply_auto_read_ahead()
+
 from aiohttp import web
 from pyrogram import idle
 from pyrogram.errors import MessageNotModified
 
 from Thunder import __version__
-
-# Import ConfigError before the package can raise it.
-from Thunder.utils.config_values import ConfigError, load_config_env, render_config_error, resolve_config_file
-from Thunder.utils.tuning import apply_auto_read_ahead
-
-load_config_env()
-apply_auto_read_ahead()
 
 try:
     from Thunder.bot import StreamBot, multi_clients, work_loads
