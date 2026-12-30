@@ -14,6 +14,7 @@
   const TOAST_VISIBLE_MS = 2000;
 
   const player = document.getElementById("player");
+  const playerFallback = document.getElementById("playerFallback");
   const copyBtn = document.getElementById("copyBtn");
   const downloadBtn = document.getElementById("downloadBtn");
   const playersToggle = document.getElementById("playersToggle");
@@ -89,23 +90,32 @@
   themeToggle?.addEventListener("click", toggleTheme);
 
   // ── Playback failures ────────────────────────────────────────────────────
-  // Keep the native fallback, but guide visitors to a full-featured player
-  // when this browser cannot reliably render the file or its tracks.
-  const guideToExternalPlayer = (message, kind = "default") => {
-    showToast(message, kind);
-    setDrawerOpen(true);
+  const PLAYER_FALLBACK_DELAY_MS = 8000;
+  let playbackFailed = false;
+  let fallbackTimer = null;
+  const revealFallback = () => {
+    if (fallbackTimer !== null) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+    if (player) player.hidden = true;
+    if (playerFallback) playerFallback.hidden = false;
   };
 
   player?.addEventListener("nativefallback", () => {
-    guideToExternalPlayer(
-      "Browser playback may be limited for this file. Choose VLC or another app in Open In.",
-    );
+    showToast("This browser handles the file natively; some tracks may be unavailable.");
   });
   player?.addEventListener("error", () => {
-    guideToExternalPlayer(
-      "Playback failed in this browser. Choose VLC or another app in Open In.",
-      "error",
-    );
+    showToast("Playback failed. Try an external player below.", "error");
+  });
+  player?.addEventListener("errordisplay", (event) => {
+    if (event.detail?.canRetry) return;
+    playbackFailed = true;
+    revealFallback();
+  });
+  document.getElementById("moviPlayerScript")?.addEventListener("error", () => {
+    playbackFailed = true;
+    revealFallback();
   });
 
   // ── Track buttons ────────────────────────────────────────────────────────
@@ -158,8 +168,21 @@
 
   // The player builds its chrome once the source is known, so wait for it.
   if (player) {
-    if (customElements.get("movi-player")) addTrackButtons();
-    else customElements.whenDefined("movi-player").then(() => setTimeout(addTrackButtons, 0));
+    fallbackTimer = setTimeout(revealFallback, PLAYER_FALLBACK_DELAY_MS);
+    const onPlayerReady = () => {
+      if (fallbackTimer !== null) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+      if (playbackFailed) revealFallback();
+      else {
+        player.hidden = false;
+        if (playerFallback) playerFallback.hidden = true;
+      }
+      addTrackButtons();
+    };
+    if (customElements.get("movi-player")) onPlayerReady();
+    else customElements.whenDefined("movi-player").then(() => setTimeout(onPlayerReady, 0));
   }
 
   // ── External players ─────────────────────────────────────────────────────

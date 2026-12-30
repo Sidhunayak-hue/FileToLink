@@ -1346,3 +1346,24 @@ media-airplay-button {
   box-shadow: 0 0 8px var(--ember-glow);
   flex-shrink: 0;
 }
+
+
+.player-fallback {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: var(--space-md, 16px);
+  width: 100%;
+  min-height: 220px;
+  padding: var(--space-xl, 32px);
+  color: var(--mist, #d6d6d6);
+  text-align: center;
+  background: rgba(0, 0, 0, 0.28);
+}
+.player-fallback[hidden] {
+  display: none;
+}
+.player-fallback p {
+  max-width: 34rem;
+  margin: 0;
+}
