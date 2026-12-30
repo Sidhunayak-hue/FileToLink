@@ -23,9 +23,6 @@ class Cursor:
     async def __aexit__(self, *_exc):
         self.closed = True
 
-    async def close(self):
-        self.closed = True
-
     def close(self):
         self.closed = True
 
