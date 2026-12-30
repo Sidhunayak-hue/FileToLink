@@ -447,13 +447,15 @@ class Database:
     ) -> bool:
         """Replace a stale canonical record only if it is still the expected version."""
         query: dict[str, Any] = {"file_unique_id": file_record["file_unique_id"]}
-        if expected_canonical_message_id is not None:
+        if expected_canonical_message_id is None:
+            query["canonical_message_id"] = {"$exists": False}
+        else:
             query["canonical_message_id"] = expected_canonical_message_id
         try:
             result = await self.files_col.replace_one(
                 query,
                 file_record,
-                upsert=expected_canonical_message_id is None,
+                upsert=False,
             )
             return bool(result.matched_count or result.upserted_id)
         except Exception as e:
