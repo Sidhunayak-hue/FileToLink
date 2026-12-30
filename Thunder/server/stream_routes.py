@@ -289,7 +289,7 @@ def _resolve_filename(file_info: dict, mime_type: str) -> str:
 def _media_etag(file_info: dict, disposition: str) -> str:
     """Build a stable validator from the Telegram file identity and representation."""
     unique_id = _resolve_unique_id(file_info)
-    value = hashlib.sha256(f"{unique_id}:{disposition}".encode("utf-8")).hexdigest()
+    value = hashlib.sha256(f"{unique_id}:{disposition}".encode()).hexdigest()
     return f'"{value}"'
 
 

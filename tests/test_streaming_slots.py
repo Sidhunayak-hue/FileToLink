@@ -382,7 +382,8 @@ async def test_media_etag_conditional_get_returns_304_without_streaming(server):
             await response.read()
             assert response.status == 200
             etag = response.headers["ETag"]
-        assert etag.startswith('"') and etag.endswith('"')
+        assert etag.startswith('"')
+        assert etag.endswith('"')
 
         holder["streamer"] = FakeStreamer()
         async with session.get(base, headers={"If-None-Match": f"W/{etag}"}) as response:
