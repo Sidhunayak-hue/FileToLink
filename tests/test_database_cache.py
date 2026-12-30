@@ -79,3 +79,34 @@ def test_explicit_uri_timeout_is_respected():
 
     assert _uri_has_timeout_ms("mongodb://localhost/db?timeoutMS=15000")
     assert not _uri_has_timeout_ms("mongodb://localhost/db?retryWrites=true")
+
+
+def test_database_client_uses_default_timeout_without_overriding_uri(monkeypatch):
+    from types import SimpleNamespace
+
+    import Thunder.utils.database as database_module
+
+    captured = {}
+
+    class FakeClient:
+        def __init__(self, uri, *args, **kwargs):
+            captured.update(kwargs)
+
+        def __getitem__(self, name):
+            return SimpleNamespace(**{
+                field: object()
+                for field in (
+                    "users", "banned_users", "banned_channels", "tokens",
+                    "authorized_users", "restart_message", "files",
+                    "file_ingest_locks",
+                )
+            })
+
+    monkeypatch.setattr(database_module, "AsyncMongoClient", FakeClient)
+
+    database_module.Database("mongodb://localhost/test", "test")
+    assert captured["timeoutMS"] == 8000
+
+    captured.clear()
+    database_module.Database("mongodb://localhost/test?timeoutMS=15000", "test")
+    assert "timeoutMS" not in captured
