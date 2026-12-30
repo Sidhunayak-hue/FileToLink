@@ -50,6 +50,9 @@ async def close_client_storage(client) -> None:
 def _remove_routing(client_id: int) -> None:
     multi_clients.pop(client_id, None)
     work_loads.pop(client_id, None)
+    client_keys.pop(client_id, None)
+    client_bot_ids.pop(client_id, None)
+    Var.MULTI_CLIENT = len(multi_clients) > 1
     # Avoid a module-level import cycle: stream_routes imports this client pool.
     stream_routes = sys.modules.get("Thunder.server.stream_routes")
     forget_client = getattr(stream_routes, "forget_client", None)
@@ -128,6 +131,11 @@ async def cleanup_clients():
 
 
 async def initialize_clients(report=None):
+    # A rebuilt pool must not inherit file affinity or streamers from old clients.
+    stream_routes = sys.modules.get("Thunder.server.stream_routes")
+    reset_selection_state = getattr(stream_routes, "reset_selection_state", None)
+    if callable(reset_selection_state):
+        reset_selection_state()
     print("╠══════════════════ INITIALIZING CLIENTS ═══════════════════╣")
     multi_clients[0] = StreamBot
     work_loads.setdefault(0, 0)
@@ -152,40 +160,51 @@ async def initialize_clients(report=None):
         print("   ◎ No additional clients found.")
         return
 
+    startup_semaphore = (
+        asyncio.Semaphore(Var.MAX_CONCURRENT_CLIENT_STARTUPS)
+        if Var.MAX_CONCURRENT_CLIENT_STARTUPS > 0 else None
+    )
+
     async def start_client(client_id, token):
         """Start one secondary client; return (client_id, client, error)."""
-        client = None
-        try:
-            client = Client(
-                api_hash=Var.API_HASH,
-                api_id=Var.API_ID,
-                bot_token=token,
-                in_memory=True,
-                name=str(client_id),
-                no_updates=True,
-                max_concurrent_transmissions=1000,
-                sleep_threshold=Var.SLEEP_THRESHOLD
-            )
-            # Keep unverified starts out of routing and /doctor until checks pass.
-            cleanup_registry[client_id] = client
-            await with_flood_retry(lambda: client.start())
-            print(f"   ◎ Client ID {client_id} started")
-            return client_id, client, None
-        except (asyncio.CancelledError, KeyboardInterrupt):
-            if client is not None:
-                _remove_routing(client_id)
-                _retain_for_cleanup(client_id, client)
-            raise
-        except Exception as e:
-            if client is not None:
-                await _close_failed_client(client_id, client)
-                _remove_routing(client_id)
-                _retain_for_cleanup(client_id, client)
-            if client is not None and _client_active(client):
-                raise RuntimeError(f"Client {client_id} could not be started or stopped") from e
-            if report is None or classify_auth_error(e, "MULTI_TOKEN") is None:
-                logger.error(f"   ✖ Failed to start Client ID {client_id}. Error: {e}", exc_info=True)
-            return client_id, None, e
+
+        async def _start():
+            client = None
+            try:
+                client = Client(
+                    api_hash=Var.API_HASH,
+                    api_id=Var.API_ID,
+                    bot_token=token,
+                    in_memory=True,
+                    name=str(client_id),
+                    no_updates=True,
+                    max_concurrent_transmissions=1000,
+                    sleep_threshold=Var.SLEEP_THRESHOLD
+                )
+                cleanup_registry[client_id] = client
+                await with_flood_retry(lambda: client.start())
+                print(f"   ◎ Client ID {client_id} started")
+                return client_id, client, None
+            except (asyncio.CancelledError, KeyboardInterrupt):
+                if client is not None:
+                    _remove_routing(client_id)
+                    _retain_for_cleanup(client_id, client)
+                raise
+            except Exception as e:
+                if client is not None:
+                    await _close_failed_client(client_id, client)
+                    _remove_routing(client_id)
+                    _retain_for_cleanup(client_id, client)
+                if client is not None and _client_active(client):
+                    raise RuntimeError(f"Client {client_id} could not be started or stopped") from e
+                if report is None or classify_auth_error(e, "MULTI_TOKEN") is None:
+                    logger.error(f"   ✖ Failed to start Client ID {client_id}. Error: {e}", exc_info=True)
+                return client_id, None, e
+
+        if startup_semaphore is None:
+            return await _start()
+        async with startup_semaphore:
+            return await _start()
 
     def _record_start_error(key: str, error: Exception | None) -> None:
         if report is None:

@@ -14,6 +14,7 @@
   const TOAST_VISIBLE_MS = 2000;
 
   const player = document.getElementById("player");
+  const playerFallback = document.getElementById("playerFallback");
   const copyBtn = document.getElementById("copyBtn");
   const downloadBtn = document.getElementById("downloadBtn");
   const playersToggle = document.getElementById("playersToggle");
@@ -89,23 +90,32 @@
   themeToggle?.addEventListener("click", toggleTheme);
 
   // ── Playback failures ────────────────────────────────────────────────────
-  // Keep the native fallback, but guide visitors to a full-featured player
-  // when this browser cannot reliably render the file or its tracks.
-  const guideToExternalPlayer = (message, kind = "default") => {
-    showToast(message, kind);
-    setDrawerOpen(true);
+  const PLAYER_FALLBACK_DELAY_MS = 8000;
+  let playbackFailed = false;
+  let fallbackTimer = null;
+  const revealFallback = () => {
+    if (fallbackTimer !== null) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+    if (player) player.hidden = true;
+    if (playerFallback) playerFallback.hidden = false;
   };
 
   player?.addEventListener("nativefallback", () => {
-    guideToExternalPlayer(
-      "Browser playback may be limited for this file. Choose VLC or another app in Open In.",
-    );
+    showToast("This browser handles the file natively; some tracks may be unavailable.");
   });
   player?.addEventListener("error", () => {
-    guideToExternalPlayer(
-      "Playback failed in this browser. Choose VLC or another app in Open In.",
-      "error",
-    );
+    showToast("Playback failed. Try an external player below.", "error");
+  });
+  player?.addEventListener("errordisplay", (event) => {
+    if (event.detail?.canRetry) return;
+    playbackFailed = true;
+    revealFallback();
+  });
+  document.getElementById("moviPlayerScript")?.addEventListener("error", () => {
+    playbackFailed = true;
+    revealFallback();
   });
 
   // ── Track buttons ────────────────────────────────────────────────────────
@@ -128,16 +138,30 @@
       label: "Subtitles",
       title: "Subtitles and captions",
       selector: ".movi-subtitle-track-btn",
+      videoOnly: true,
       icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 13h4M13 13h4M7 16h6"/></svg>',
     },
   ];
 
+  const addedControls = new Set();
+  let boundTextTracks = null;
+
+  const bindTextTracks = () => {
+    const tracks = player?.textTracks;
+    if (!tracks || tracks === boundTextTracks || typeof tracks.addEventListener !== "function") return;
+    boundTextTracks = tracks;
+    tracks.addEventListener("addtrack", addTrackButtons);
+  };
+
   const addTrackButtons = () => {
     if (typeof player?.addControl !== "function") return;
+    bindTextTracks();
     const root = player.shadowRoot;
     if (!root) return;
 
     for (const spec of TRACK_BUTTONS) {
+      if (addedControls.has(spec.id)) continue;
+      if (spec.videoOnly && config.isAudio && !(player.textTracks?.length > 0)) continue;
       // Nothing to open if the file has no track of this kind.
       if (!root.querySelector(spec.selector)) continue;
       try {
@@ -150,6 +174,7 @@
           placement: "bar",
           onSelect: () => root.querySelector(spec.selector)?.click(),
         });
+        addedControls.add(spec.id);
       } catch {
         /* a control that will not register must not break the page */
       }
@@ -158,8 +183,22 @@
 
   // The player builds its chrome once the source is known, so wait for it.
   if (player) {
-    if (customElements.get("movi-player")) addTrackButtons();
-    else customElements.whenDefined("movi-player").then(() => setTimeout(addTrackButtons, 0));
+    fallbackTimer = setTimeout(revealFallback, PLAYER_FALLBACK_DELAY_MS);
+    player.addEventListener("loadedmetadata", addTrackButtons);
+    const onPlayerReady = () => {
+      if (fallbackTimer !== null) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+      if (playbackFailed) revealFallback();
+      else {
+        player.hidden = false;
+        if (playerFallback) playerFallback.hidden = true;
+      }
+      addTrackButtons();
+    };
+    if (customElements.get("movi-player")) onPlayerReady();
+    else customElements.whenDefined("movi-player").then(() => setTimeout(onPlayerReady, 0));
   }
 
   // ── External players ─────────────────────────────────────────────────────

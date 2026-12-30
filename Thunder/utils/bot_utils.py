@@ -5,6 +5,8 @@ notifications that go to the owner or the log channel.
 """
 
 import asyncio
+import re
+from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any
 from urllib.parse import quote
 
@@ -19,7 +21,53 @@ from Thunder.utils.human_readable import humanbytes
 from Thunder.utils.logger import logger
 from Thunder.utils.messages import MSG_BUTTON_GET_HELP, MSG_DC_UNKNOWN, MSG_DC_USER_INFO, MSG_NEW_USER
 from Thunder.utils.shortener import shorten
+from Thunder.utils.ttl_cache import MISSING, TTLCache
 from Thunder.vars import Var
+
+background_tasks: set[asyncio.Task[Any]] = set()
+_storage_gate = asyncio.Lock()
+_admin_cache: TTLCache[tuple[int, int], bool] = TTLCache(300, 4096)
+
+
+def _background_task_done(task: asyncio.Task[Any]) -> None:
+    background_tasks.discard(task)
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None:
+        logger.error(f"Background task failed: {error}", exc_info=error)
+
+
+def run_in_background(coro: Coroutine[Any, Any, Any]) -> asyncio.Task[Any]:
+    task = asyncio.create_task(coro)
+    background_tasks.add(task)
+    task.add_done_callback(_background_task_done)
+    return task
+
+
+async def drain_background_tasks() -> None:
+    while background_tasks:
+        await asyncio.gather(*tuple(background_tasks), return_exceptions=True)
+
+
+async def send_to_storage(operation: Callable[[], Awaitable[Any]], *, attempts: int = 2) -> Any:
+    """Serialize writes to BIN_CHANNEL and apply a bounded retry budget."""
+    async with _storage_gate:
+        return await with_flood_retry(operation, attempts=attempts)
+
+
+def escape_markdown(text: str, *, code: bool = False, html: bool = True) -> str:
+    """Escape text for a wzgram Markdown message so it is shown as written.
+
+    `code` is for text inside backticks. Pass `html=False` when the message is sent with
+    ParseMode.MARKDOWN; the default mode reads HTML too.
+    """
+    if html:
+        text = text.replace("&", "&amp;").replace("<", "&lt;")
+    if code:
+        return re.sub(r"[\\`>]", r"\\\g<0>", text)
+    # wzgram keeps the backslash before a lone * _ ~ | or -, which is not markup.
+    return re.sub(r"[\\`\[\]!>]|([*_~|-])(?=\1)|(?<=([*_~|-]))\2", r"\\\g<0>", text)
 
 
 def quote_media_name(file_name: str) -> str:
@@ -95,17 +143,22 @@ async def reply_user_err(msg: Message, err_txt: str):
     ))
 
 
-async def log_newusr(cli: Client, uid: int, fname: str | None):
+async def _log_newusr(cli: Client, uid: int, fname: str | None) -> None:
     try:
         is_new = await db.add_user(uid)
         if not is_new:
             return
         if hasattr(Var, 'BIN_CHANNEL') and isinstance(Var.BIN_CHANNEL, int) and Var.BIN_CHANNEL != 0:
-            await with_flood_retry(lambda: cli.send_message(
+            await send_to_storage(lambda: cli.send_message(
                 chat_id=Var.BIN_CHANNEL,
                 text=MSG_NEW_USER.format(first_name=fname or "Unknown", user_id=uid)))
     except Exception as e:
-        logger.error(f"Database error in log_newusr for user {uid}: {e}")
+        logger.error(f"Database error in log_newusr for user {uid}: {e}", exc_info=True)
+
+
+async def log_newusr(cli: Client, uid: int, fname: str | None):
+    # User-facing /start should not wait behind storage-channel uploads.
+    run_in_background(_log_newusr(cli, uid, fname))
 
 
 async def gen_links(fwd_msg: Message, shortener: bool = True) -> dict[str, str]:
@@ -148,13 +201,19 @@ async def is_admin(cli: Client, chat_id_val: int) -> bool:
     me = cli.me
     if me is None:
         return False
+    key = (me.id, chat_id_val)
+    if _admin_cache.get(key, MISSING) is True:
+        return True
     try:
         member = await with_flood_retry(lambda: cli.get_chat_member(chat_id_val, me.id))
     except Exception:
         return False
     if member is None:
         return False
-    return member.status in [ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER]
+    confirmed = member.status in [ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER]
+    if confirmed:
+        _admin_cache.set(key, True)
+    return confirmed
 
 
 async def reply(msg: Message, **kwargs):

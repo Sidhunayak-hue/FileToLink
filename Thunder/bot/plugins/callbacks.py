@@ -6,8 +6,8 @@ was sent by the bot.
 
 
 from pyrogram import Client, filters
-from pyrogram.errors import MessageDeleteForbidden, MessageNotModified
 from pyrogram.enums import ButtonStyle
+from pyrogram.errors import MessageDeleteForbidden, MessageNotModified
 from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from Thunder.bot import StreamBot
@@ -22,7 +22,6 @@ from Thunder.utils.messages import (
     MSG_BUTTON_ABOUT,
     MSG_BUTTON_CLOSE,
     MSG_BUTTON_GET_HELP,
-    MSG_BUTTON_GITHUB,
     MSG_BUTTON_JOIN_CHANNEL,
     MSG_ERROR_BROADCAST_INSTRUCTION,
     MSG_ERROR_BROADCAST_RESTART,
@@ -65,6 +64,8 @@ async def force_join_retry_callback(client: Client, callback_query: CallbackQuer
     """Recheck membership and process the original PM media after the user joins."""
     try:
         data = callback_query.data or ""
+        if isinstance(data, bytes):
+            data = data.decode("utf-8", errors="replace")
         try:
             requested_user_id = int(data.split(":", 1)[1])
         except (IndexError, ValueError):
@@ -110,7 +111,8 @@ async def force_join_retry_callback(client: Client, callback_query: CallbackQuer
             if shortener_val is None:
                 return
 
-            await log_newusr(bot, message.from_user.id, message.from_user.first_name or "")
+            if message.from_user is not None:
+                await log_newusr(bot, message.from_user.id, message.from_user.first_name or "")
             status_msg = await with_flood_retry(
                 lambda: message.reply_text(MSG_PROCESSING_FILE, quote=True)
             )

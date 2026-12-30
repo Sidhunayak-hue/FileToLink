@@ -887,7 +887,8 @@ async def noop():
 async def close():
     calls.append("database")
 
-entry.CLEANUP_BUDGET_SECONDS = 2.1
+# Leave 0.1s for the operation after reserving DB and shortener cleanup.
+entry.CLEANUP_BUDGET_SECONDS = 4.1
 entry.DB_CLOSE_RESERVE_SECONDS = 2.0
 entry.StreamBot = Client()
 entry.rate_limiter.shutdown = noop
@@ -1077,4 +1078,50 @@ entry.LOOP.run_until_complete(main())
 from Thunder.utils.logger import listener
 listener.stop()
 entry.LOOP.close()
+''')
+
+
+
+def test_shortener_session_is_closed_before_database():
+    run_probe(r'''
+import Thunder.__main__ as entry
+
+calls = []
+
+async def shutdown():
+    calls.append("limiter")
+
+async def cleanup_clients():
+    calls.append("clients")
+
+async def drain():
+    calls.append("touches")
+
+async def close_database():
+    calls.append("database")
+
+def begin_close():
+    calls.append("shortener_begin")
+
+async def close_shortener():
+    calls.append("shortener_close")
+
+entry.StreamBot = type("Client", (), {"is_initialized": False, "is_connected": False})()
+entry.rate_limiter.shutdown = shutdown
+entry.cleanup_clients = cleanup_clients
+entry.drain_background_touch_tasks = drain
+entry.db.close = close_database
+entry.begin_close_shortener = begin_close
+entry.close_shortener = close_shortener
+entry.cancel_shortener_close = lambda: None
+
+entry.LOOP.run_until_complete(entry.cleanup_services({"app_runner": None, "background_tasks": []}))
+assert calls == [
+    "limiter", "clients", "touches",
+    "shortener_begin", "shortener_close", "database",
+], calls
+from Thunder.utils.logger import listener
+listener.stop()
+entry.LOOP.close()
+print("CLEANUP_OK")
 ''')

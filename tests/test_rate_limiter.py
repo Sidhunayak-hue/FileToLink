@@ -13,7 +13,12 @@ from pyrogram.client import Client
 from pyrogram.errors import FloodPremiumWait
 from pyrogram.types import Message
 
-from Thunder.utils.rate_limiter import QueueFullError, RateLimiter, handle_rate_limited_request
+from Thunder.utils.rate_limiter import (
+    QueueFullError,
+    RateLimiter,
+    UserQueueFullError,
+    handle_rate_limited_request,
+)
 from Thunder.vars import Var
 
 NON_OWNER_ID = Var.OWNER_ID + 1
@@ -167,10 +172,12 @@ class TestQueueing:
         async def work():
             pass
 
-        for _ in range(limiter.max_queue_size):
-            await limiter.add_to_queue(work, NON_OWNER_ID)
+        # Use distinct users so this test reaches the global cap rather than
+        # the per-user cap introduced by the queue-fairness upgrade.
+        for index in range(limiter.max_queue_size):
+            await limiter.add_to_queue(work, NON_OWNER_ID + index)
         with pytest.raises(QueueFullError):
-            await limiter.add_to_queue(work, NON_OWNER_ID)
+            await limiter.add_to_queue(work, NON_OWNER_ID + limiter.max_queue_size)
 
     async def test_shutdown_clears_queues(self, limiter, monkeypatch):
         async def fake_find_one(query):
@@ -446,7 +453,7 @@ async def test_executor_does_not_replay_batch_when_final_status_edit_floods(limi
     from typing import cast
 
     from pyrogram.client import Client
-    from pyrogram.enums import ChatType, MessageMediaType
+    from pyrogram.enums import ChatType
     from pyrogram.types import Message
 
     from Thunder.bot.plugins import stream
@@ -483,13 +490,17 @@ async def test_executor_does_not_replay_batch_when_final_status_edit_floods(limi
 
     class BatchBot:
         async def get_messages(self, _chat_id, batch_ids):
-            return [Message(id=mid, media=MessageMediaType.DOCUMENT) for mid in batch_ids]
+            return [SimpleNamespace(id=mid, document=object()) for mid in batch_ids]
 
     async def fake_process_single(*_args, **_kwargs):
         return {"online_link": "https://example.invalid/file"}
 
+    async def fake_fetch_messages(bot, chat_id, message_ids, **_kwargs):
+        return await bot.get_messages(chat_id, message_ids)
+
     real_sleep = asyncio.sleep
     monkeypatch.setattr(stream, "process_single", fake_process_single)
+    monkeypatch.setattr(stream, "fetch_messages", fake_fetch_messages)
     monkeypatch.setattr(flood_wait.asyncio, "sleep", fake_sleep)
 
     msg = BatchMessage()
@@ -523,3 +534,145 @@ async def test_executor_does_not_replay_batch_when_final_status_edit_floods(limi
     assert status.final_attempts == 2
     assert sleeps == [2]
     assert limiter.user_queue_counts == {}
+
+
+
+class TestPerUserQueueLimit:
+    async def test_one_user_cannot_fill_the_entire_queue(self, limiter, monkeypatch):
+        async def fake_find_one(query):
+            return None
+
+        monkeypatch.setattr(
+            "Thunder.utils.rate_limiter.db.authorized_users_col.find_one",
+            fake_find_one,
+        )
+        limiter.max_queue_size = 10
+        limiter.max_queue_per_user = 2
+
+        async def work():
+            pass
+
+        await limiter.add_to_queue(work, NON_OWNER_ID)
+        await limiter.add_to_queue(work, NON_OWNER_ID)
+        with pytest.raises(UserQueueFullError, match="User queue limit reached"):
+            await limiter.add_to_queue(work, NON_OWNER_ID)
+        assert limiter.user_queue_counts[NON_OWNER_ID] == 2
+        assert len(limiter.request_queue) == 2
+
+    async def test_channel_posts_are_exempt_from_per_user_queue_limit(
+        self, limiter, monkeypatch
+    ):
+        async def fake_find_one(_query):
+            return None
+
+        monkeypatch.setattr(
+            "Thunder.utils.rate_limiter.db.authorized_users_col.find_one",
+            fake_find_one,
+        )
+        limiter.max_queue_size = 10
+        limiter.max_queue_per_user = 1
+
+        async def work():
+            pass
+
+        await limiter.add_to_queue(work, -1001234567890)
+        await limiter.add_to_queue(work, -1001234567891)
+        assert len(limiter.request_queue) == 2
+
+
+
+async def test_auth_cache_invalidation_refetches_authorization(limiter, monkeypatch):
+    authorized = True
+    calls = 0
+
+    async def fake_find_one(_query):
+        nonlocal calls
+        calls += 1
+        return {"user_id": NON_OWNER_ID} if authorized else None
+
+    monkeypatch.setattr(
+        "Thunder.utils.rate_limiter.db.authorized_users_col.find_one",
+        fake_find_one,
+    )
+    assert await limiter.is_authorized_user(NON_OWNER_ID) is True
+    authorized = False
+    limiter.invalidate_auth_cache(NON_OWNER_ID)
+    assert await limiter.is_authorized_user(NON_OWNER_ID) is False
+    assert calls == 2
+
+
+async def test_inflight_auth_lookup_does_not_restore_invalidated_cache(limiter, monkeypatch):
+    started = asyncio.Event()
+    release = asyncio.Event()
+    authorized = True
+
+    async def fake_find_one(_query):
+        result = authorized
+        started.set()
+        await release.wait()
+        return {"user_id": NON_OWNER_ID} if result else None
+
+    monkeypatch.setattr(
+        "Thunder.utils.rate_limiter.db.authorized_users_col.find_one",
+        fake_find_one,
+    )
+    task = asyncio.create_task(limiter.is_authorized_user(NON_OWNER_ID))
+    await started.wait()
+    limiter.invalidate_auth_cache(NON_OWNER_ID)
+    authorized = False
+    release.set()
+    assert await task is True
+    assert NON_OWNER_ID not in limiter.auth_cache
+    assert await limiter.is_authorized_user(NON_OWNER_ID) is False
+
+
+async def test_rate_limit_tracking_is_bounded_and_reclaims_stale_users(limiter, monkeypatch):
+    import Thunder.utils.rate_limiter as module
+
+    limiter.max_tracked_keys = 2
+    now = 1000.0
+    monkeypatch.setattr(module.time, "time", lambda: now)
+    assert await limiter.check_limits(101) is True
+    assert await limiter.check_limits(102) is True
+    assert await limiter.check_limits(103) is False
+    now += limiter.rate_limit_period_seconds + 1
+    assert await limiter.check_limits(103) is True
+    assert set(limiter.user_requests) == {103}
+
+
+async def test_priority_burst_does_not_starve_regular_queue(limiter):
+    order = []
+    completed = asyncio.Event()
+
+    def enqueue(queue, label):
+        async def work():
+            order.append(label)
+            if len(order) == 7:
+                completed.set()
+
+        queue.append({
+            "func": work,
+            "user_id": Var.OWNER_ID,
+            "args": (),
+            "kwargs": {},
+            "timestamp": 0,
+            "user_priority": "owner" if label.startswith("priority") else "regular",
+            "file_identifier": None,
+        })
+
+    for index in range(6):
+        enqueue(limiter.priority_queue, f"priority-{index}")
+    enqueue(limiter.request_queue, "regular")
+
+    limiter.request_event.set()
+    task = asyncio.create_task(limiter.request_executor())
+    try:
+        await asyncio.wait_for(completed.wait(), timeout=2)
+    finally:
+        await limiter.shutdown()
+        await asyncio.wait_for(task, timeout=2)
+
+    assert order[:6] == [
+        "priority-0", "priority-1", "priority-2", "priority-3", "priority-4", "regular"
+    ]
+    assert order[6] == "priority-5"

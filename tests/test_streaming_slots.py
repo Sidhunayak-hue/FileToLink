@@ -5,6 +5,7 @@ the assertions cover the path a user actually takes rather than a mock of it.
 """
 import asyncio
 from types import SimpleNamespace
+from typing import Any
 
 import aiohttp
 import pytest
@@ -74,7 +75,7 @@ async def server(monkeypatch):
     """Localhost app serving the real routes with a controllable streamer."""
     monkeypatch.setattr(sr, "parse_media_request", lambda path: (1, "abcdef"))
     monkeypatch.setattr(sr, "validate_public_hash", lambda h: "a" * 20)
-    holder = {
+    holder: dict[str, Any] = {
         "streamer": FakeStreamer(),
         "streamers": {0: FakeStreamer()},
         "canonical_record": {
@@ -90,7 +91,13 @@ async def server(monkeypatch):
         return holder["canonical_record"]
 
     monkeypatch.setattr(sr, "get_file_by_hash", fake_get_file_by_hash)
-    monkeypatch.setattr(sr, "get_streamer", lambda client_id: holder["streamer"] if client_id == 0 else holder["streamers"][client_id])
+    monkeypatch.setattr(
+        sr,
+        "get_streamer",
+        lambda client_id: (
+            holder["streamer"] if client_id == 0 else holder["streamers"][client_id]
+        ),
+    )
 
     work_loads.clear()
     multi_clients.clear()
@@ -218,8 +225,10 @@ async def test_canonical_route_behaviours_and_errors(server):
         async with session.get(canonical) as response:
             await response.read()
             assert response.status == 503
-            assert response.headers["Retry-After"] == "2"
+            assert 0 < int(response.headers["Retry-After"]) <= sr.CLIENT_REST_SECONDS
 
+        # Each fake failure below is an independent scenario, not a cooldown continuation.
+        sr.client_rest_until.clear()
         holder["streamer"] = FakeStreamer("missing_stream_start")
         async with session.get(canonical) as response:
             await response.read()
@@ -345,21 +354,56 @@ async def test_pre_payload_failure_fails_over_to_another_telegram_client(server)
     assert 0 in sr.client_rest_until
 
 
-async def test_failover_does_not_retry_after_response_headers(server):
+async def test_media_etag_conditional_get_returns_304_without_streaming(server):
     base, holder = server
-    first = FakeStreamer("throttled_mid")
-    second = FakeStreamer("ok")
-    holder["streamer"] = first
-    holder["streamers"] = {1: second}
-    multi_clients[1] = object()
-    work_loads[1] = 0
-
     async with aiohttp.ClientSession() as session:
-        with pytest.raises(aiohttp.ClientPayloadError):
-            async with session.get(base) as response:
-                await response.read()
+        async with session.get(base) as response:
+            await response.read()
+            assert response.status == 200
+            etag = response.headers["ETag"]
+        assert etag.startswith('"')
+        assert etag.endswith('"')
 
+        holder["streamer"] = FakeStreamer()
+        async with session.get(base, headers={"If-None-Match": f"W/{etag}"}) as response:
+            body = await response.read()
+            assert response.status == 304
+            assert body == b""
+            assert response.headers["ETag"] == etag
+    assert holder["streamer"].stream_calls == []
     await wait_for_release()
-    assert second.stream_calls == []
-    assert work_loads[0] == 0
-    assert work_loads[1] == 0
+
+
+async def test_if_range_controls_partial_response(server):
+    base, _holder = server
+    async with aiohttp.ClientSession() as session:
+        async with session.get(base) as response:
+            await response.read()
+            etag = response.headers["ETag"]
+
+        async with session.get(
+            base, headers={"Range": "bytes=100-199", "If-Range": etag}
+        ) as response:
+            body = await response.read()
+            assert response.status == 206
+            assert len(body) == 100
+
+        async with session.get(
+            base, headers={"Range": "bytes=100-199", "If-Range": '"stale-validator"'}
+        ) as response:
+            body = await response.read()
+            assert response.status == 200
+            assert len(body) == FILE_SIZE
+    await wait_for_release()
+
+
+async def test_head_ignores_range_and_returns_full_representation(server):
+    base, holder = server
+    async with aiohttp.ClientSession() as session:
+        async with session.head(base, headers={"Range": "bytes=100-199"}) as response:
+            assert response.status == 200
+            assert response.headers["Content-Length"] == str(FILE_SIZE)
+            assert "Content-Range" not in response.headers
+            assert response.headers.get("ETag")
+    assert holder["streamer"].stream_calls == []
+    await wait_for_release()

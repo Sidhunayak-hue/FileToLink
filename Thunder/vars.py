@@ -22,6 +22,7 @@ from Thunder.utils.public_host import (
     platform_host_source,
     resolve_public_host,
 )
+from Thunder.utils.tuning import auto_env_int, auto_stream_cap
 
 load_config_env()
 
@@ -44,8 +45,13 @@ class Var:
         for char in NAME.strip()
     ) or "Thunder"
 
-    SLEEP_THRESHOLD: int = int_env("SLEEP_THRESHOLD", 600, minimum=0)
+    SLEEP_THRESHOLD: int = int_env("SLEEP_THRESHOLD", 240, minimum=0)
+    OPERATION_SETUP_DEADLINE: int = int_env("OPERATION_SETUP_DEADLINE", 360, minimum=1)
     WORKERS: int = int_env("WORKERS", 8, minimum=1)
+    MAX_CONCURRENT_STREAMS_TOTAL: int = auto_env_int(
+        "MAX_CONCURRENT_STREAMS_TOTAL", auto_stream_cap(), minimum=0
+    )
+    MAX_CONCURRENT_CLIENT_STARTUPS: int = int_env("MAX_CONCURRENT_CLIENT_STARTUPS", 4, minimum=0)
 
     # A channel id is always negative; a positive value would resolve to a user
     # chat, and every upload would fail with a confusing copy error.
@@ -153,6 +159,7 @@ class Var:
     MAX_FILES_PER_PERIOD: int = int_env("MAX_FILES_PER_PERIOD", 2, minimum=1)
     RATE_LIMIT_PERIOD_MINUTES: int = int_env("RATE_LIMIT_PERIOD_MINUTES", 1, minimum=1)
     MAX_QUEUE_SIZE: int = int_env("MAX_QUEUE_SIZE", 100, minimum=1)
+    MAX_QUEUE_PER_USER: int = int_env("MAX_QUEUE_PER_USER", 10, minimum=1)
 
     # Raised once, after every value has been looked at, so the report is complete.
     if PROBLEMS:

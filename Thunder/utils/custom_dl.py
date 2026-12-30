@@ -5,6 +5,8 @@ offset and every attempt shares one FloodBudget across the fetches it triggers.
 """
 
 import asyncio
+import time
+from collections import OrderedDict
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from typing import Any
@@ -42,6 +44,9 @@ CHUNK_SIZE = 1024 * 1024
 MAX_FILE_REF_RETRIES = 2
 STREAM_CHUNK_IDLE_TIMEOUT_SECONDS = 45
 MAX_STREAM_STALL_RETRIES = 2
+MESSAGE_CACHE_TTL_SECONDS = 30
+MESSAGE_CACHE_MAX_ITEMS = 2048
+MESSAGE_CACHE_GENERATIONS_MAX_ITEMS = MESSAGE_CACHE_MAX_ITEMS * 4
 FILE_REFERENCE_ERRORS = (FileReferenceExpired, FileReferenceEmpty, FileReferenceInvalid)
 RETRYABLE_STREAM_ERRORS = (OSError, RPCError)
 
@@ -67,29 +72,98 @@ async def _wait_for_flood(e: FloodWait | FloodPremiumWait, budget: FloodBudget, 
 
 
 class ByteStreamer:
-    __slots__ = ('chat_id', 'client')
+    __slots__ = (
+        'chat_id',
+        'client',
+        '_message_cache',
+        '_cache_generations',
+        '_eviction_seq',
+        '_evicted_floor',
+        '_active_fetches',
+    )
 
     def __init__(self, client: Client) -> None:
         self.client = client
         self.chat_id = int(Var.BIN_CHANNEL)
+        self._message_cache: OrderedDict[int, tuple[float, Message]] = OrderedDict()
+        self._cache_generations: OrderedDict[int, int] = OrderedDict()
+        self._eviction_seq = 0
+        self._evicted_floor = 0
+        self._active_fetches: dict[int, int] = {}
+
+    def _message_generation(self, message_id: int) -> int:
+        return self._cache_generations.get(message_id, self._evicted_floor)
+
+    def _evict_message(self, message_id: int | None) -> None:
+        if message_id is None:
+            return
+        had_cache = message_id in self._message_cache
+        self._message_cache.pop(message_id, None)
+        if had_cache or message_id in self._active_fetches:
+            self._eviction_seq += 1
+            self._cache_generations[message_id] = self._eviction_seq
+            self._cache_generations.move_to_end(message_id)
+            while len(self._cache_generations) > MESSAGE_CACHE_GENERATIONS_MAX_ITEMS:
+                _, evicted_seq = self._cache_generations.popitem(last=False)
+                self._evicted_floor = max(self._evicted_floor, evicted_seq)
+
+    def _cached_message(self, message_id: int) -> Message | None:
+        entry = self._message_cache.get(message_id)
+        if entry is None:
+            return None
+        expires_at, message = entry
+        if time.monotonic() >= expires_at:
+            self._message_cache.pop(message_id, None)
+            return None
+        self._message_cache.move_to_end(message_id)
+        return message
+
+    def _remember_message(self, message_id: int, message: Message) -> None:
+        self._message_cache[message_id] = (
+            time.monotonic() + MESSAGE_CACHE_TTL_SECONDS,
+            message,
+        )
+        self._message_cache.move_to_end(message_id)
+        while len(self._message_cache) > MESSAGE_CACHE_MAX_ITEMS:
+            self._message_cache.popitem(last=False)
 
     async def get_message(self, message_id: int, budget: FloodBudget | None = None) -> Message:
-        budget = budget or FloodBudget()
-        while True:
-            try:
-                message = await fetch_message(self.client, self.chat_id, message_id)
-                break
-            except FLOOD_WAIT_ERRORS as e:
-                await _wait_for_flood(e, budget, "get_message")
-            except RETRYABLE_STREAM_ERRORS as e:
-                raise StreamRetryable(2, f"Telegram did not answer ({type(e).__name__})") from e
-            except Exception as e:
-                logger.debug(f"Error fetching message {message_id}: {e}", exc_info=True)
-                raise FileNotFound(f"Message {message_id} not found") from e
+        cached = self._cached_message(message_id)
+        if cached is not None:
+            return cached
 
-        if not message or not message.media:
-            raise FileNotFound(f"Message {message_id} not found")
-        return message
+        budget = budget or FloodBudget()
+        self._active_fetches[message_id] = self._active_fetches.get(message_id, 0) + 1
+        generation = self._message_generation(message_id)
+        try:
+            while True:
+                try:
+                    message = await fetch_message(self.client, self.chat_id, message_id)
+                    break
+                except FLOOD_WAIT_ERRORS as e:
+                    await _wait_for_flood(e, budget, "get_message")
+                except RETRYABLE_STREAM_ERRORS as e:
+                    self._evict_message(message_id)
+                    raise StreamRetryable(
+                        2, f"Telegram did not answer ({type(e).__name__})"
+                    ) from e
+                except Exception as e:
+                    self._evict_message(message_id)
+                    logger.debug(f"Error fetching message {message_id}: {e}", exc_info=True)
+                    raise FileNotFound(f"Message {message_id} not found") from e
+
+            if not message or not message.media:
+                self._evict_message(message_id)
+                raise FileNotFound(f"Message {message_id} not found")
+            if generation == self._message_generation(message_id):
+                self._remember_message(message_id, message)
+            return message
+        finally:
+            remaining = self._active_fetches.get(message_id, 1) - 1
+            if remaining <= 0:
+                self._active_fetches.pop(message_id, None)
+            else:
+                self._active_fetches[message_id] = remaining
 
     async def stream_file(
         self,
@@ -176,6 +250,7 @@ class ByteStreamer:
                 if refresh_id is not None and file_ref_retries < MAX_FILE_REF_RETRIES:
                     file_ref_retries += 1
                     logger.debug(f"{type(e).__name__}: refreshing message {refresh_id}")
+                    self._evict_message(refresh_id)
                     refreshed = await self.get_message(refresh_id, budget)
                     if get_uniqid(refreshed) != expected_unique_id:
                         raise FileNotFound(

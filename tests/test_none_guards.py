@@ -1,10 +1,11 @@
 """Optional-field guards and FloodWait edge cases."""
 import asyncio
-from typing import cast
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from pyrogram.client import Client
-from pyrogram.enums import ChatType
+from pyrogram.enums import ChatMemberStatus, ChatType
 from pyrogram.errors import FloodPremiumWait, FloodWait
 from pyrogram.types import Chat, ChatPreview, Message, User
 
@@ -49,10 +50,16 @@ class FakeMessage:
         self.sender_chat = sender_chat
         self.id = 10
         self.replies = []
+        self.photo_replies = []
         self.deleted = False
+        self.document: object | None = None
 
     async def reply_text(self, text=None, **kwargs):
         self.replies.append(text)
+        return self
+
+    async def reply_photo(self, photo=None, caption=None, **kwargs):
+        self.photo_replies.append({"photo": photo, "caption": caption, "kwargs": kwargs})
         return self
 
     async def delete(self):
@@ -201,7 +208,8 @@ async def test_start_without_a_command_list_still_sends_the_welcome(monkeypatch)
     monkeypatch.setattr(common, "get_force_info", no_force_channel)
     msg = FakeMessage(command=None)
     await common.start_command(as_client(object()), as_message(msg))
-    assert msg.replies == [MSG_WELCOME.format(user_name="Unknown")]
+    assert msg.photo_replies[0]["caption"] == MSG_WELCOME.format(user_name="Unknown")
+    assert msg.replies == []
 
 
 async def test_dc_without_text_falls_back_to_the_sender(monkeypatch):
@@ -271,6 +279,7 @@ async def test_log_newusr_replaces_missing_first_name(monkeypatch):
     monkeypatch.setattr(bot_utils, "db", FakeDB())
     monkeypatch.setattr(Var, "BIN_CHANNEL", -100999)
     await bot_utils.log_newusr(as_client(cli), 42, None)
+    await bot_utils.drain_background_tasks()
     assert len(cli.sent) == 1
     assert "None" not in cli.sent[0]["text"]
     assert "Unknown" in cli.sent[0]["text"]
@@ -422,7 +431,11 @@ def stub_single_pipeline(monkeypatch, *, stored_msg=None):
         alerts.append(text)
 
     async def fake_canonical(file_msg, forward):
-        return None, (stored_msg if stored_msg is not None else FakeMessage()), False
+        stored = stored_msg if stored_msg is not None else FakeMessage()
+        cast(Any, stored).document = SimpleNamespace(
+            file_unique_id="test-uid", file_size=1, file_name="test.mkv"
+        )
+        return None, stored, False
 
     async def fake_gen_links(message, shortener=None):
         return {"media_name": "n", "media_size": "1 B",
@@ -479,6 +492,7 @@ async def test_channel_links_attribute_to_original_request_chat(monkeypatch):
     result = await stream.process_single(
         as_client(FakeClient()), as_message(msg), as_message(FakeMessage()),
         None, False, original_request_msg=as_message(orig))
+    await asyncio.gather(*bot_utils.background_tasks, return_exceptions=True)
     assert result is not None
     assert channel_calls == [("OrigChan", -100222)]
     assert alerts == []
@@ -505,7 +519,8 @@ async def test_process_single_retries_channel_links_only_once_on_flood_wait(monk
     result = await stream.process_single(
         as_client(FakeClient()), as_message(msg), as_message(FakeMessage()),
         None, False, original_request_msg=as_message(msg))
-    assert result is None
+    await asyncio.gather(*bot_utils.background_tasks, return_exceptions=True)
+    assert result is not None
     assert stored.attempts == 2
 
 
@@ -520,7 +535,7 @@ async def test_force_channel_check_sleeps_out_a_premium_wait(monkeypatch):
             calls.append((channel_id, user_id))
             if len(calls) == 1:
                 raise FloodPremiumWait(value=3)
-            return object()
+            return SimpleNamespace(status=ChatMemberStatus.MEMBER)
 
     async def fake_sleep(delay):
         slept.append(delay)
@@ -677,7 +692,7 @@ async def test_broadcast_drain_and_delete_user_resilience(monkeypatch):
 
     monkeypatch.setattr(broadcast.db, "total_users_count", fake_count)
     monkeypatch.setattr(broadcast.db, "get_all_users", fake_cursor)
-    monkeypatch.setattr(broadcast.db, "is_user_authorized", fake_auth)
+    monkeypatch.setattr(broadcast.db, "is_user_authorized_strict", fake_auth)
     monkeypatch.setattr(broadcast.db, "delete_user", broken_delete)
 
     before_ids = set(broadcast.broadcast_ids)
@@ -975,8 +990,9 @@ async def test_throttled_canonical_validation_preserves_existing_record(monkeypa
     async def fake_get_by_uid(_uid, **_kwargs):
         return existing
 
-    async def fake_replace(record):
-        replaced.append(record)
+    async def fake_replace(record, *, expected_canonical_message_id=None):
+        replaced.append((record, expected_canonical_message_id))
+        return True
 
     async def fake_copy(msg):
         copied.append(msg)
@@ -1012,7 +1028,7 @@ async def test_throttled_canonical_validation_preserves_existing_record(monkeypa
         fake_copy,
     )
 
-    assert (record, stored_msg, reused) == (None, None, False)
+    assert (record, stored_msg, reused) == (None, None, True)
     assert copied == []
     assert replaced == []
     assert canonical_files._cache_get(canonical_files._cache_by_hash, "0" * 20) == existing
@@ -1063,13 +1079,15 @@ async def test_confirmed_stale_canonical_record_still_replaces_record(monkeypatc
         return existing
 
     async def fake_claim(_uid, ttl_seconds=None):
-        return True
+        return "token-1"
 
-    async def fake_release(uid):
+    async def fake_release(uid, _token):
         released.append(uid)
 
-    async def fake_replace(record):
+    async def fake_replace(record, *, expected_canonical_message_id=None):
+        assert expected_canonical_message_id == 77
         replaced.append(record)
+        return True
 
     new_stored = SimpleNamespace(
         id=88,
@@ -1115,7 +1133,8 @@ async def test_confirmed_stale_canonical_record_still_replaces_record(monkeypatc
 
     assert record is not None
     assert record["canonical_message_id"] == 88
-    assert stored_msg is as_message(new_stored)
+    assert stored_msg is not None
+    assert stored_msg.id == 88
     assert reused is False
     assert len(replaced) == 1
     assert released == ["uid-1"]

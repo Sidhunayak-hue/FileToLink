@@ -79,6 +79,7 @@ from Thunder.utils.messages import (
     MSG_USER_UNBANNED_NOTIFICATION,
     MSG_WORKLOAD_ITEM,
 )
+from Thunder.utils.restart import request_restart
 from Thunder.utils.time_format import get_readable_time
 from Thunder.utils.tokens import authorize, deauthorize, list_allowed
 from Thunder.vars import Var
@@ -387,12 +388,9 @@ async def restart_bot(client: Client, message: Message):
     msg = await reply(message, text=MSG_RESTARTING)
     await db.add_restart_message(msg.id, chat.id)
 
-    try:
-        _exec_restart()
-    except OSError as e:
-        if getattr(listener, "_thread", None) is None:
-            listener.start()
-        logger.error(f"Could not restart the bot: {e}", exc_info=True)
+    if not request_restart():
+        await db.delete_restart_message(msg.id)
+        logger.error("Could not restart the bot: no running service to stop")
         await reply(message, text=MSG_ERROR_GENERIC)
 
 

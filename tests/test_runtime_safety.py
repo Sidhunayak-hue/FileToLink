@@ -509,7 +509,7 @@ def test_dependency_failure_does_not_start_the_bot(tmp_path):
     assert not call_log.exists(), "the bot must not start against partially changed dependencies"
 
 
-async def test_restart_bot_execs_resolved_script_and_preserves_flags(monkeypatch):
+async def test_restart_bot_requests_graceful_shutdown_and_preserves_message(monkeypatch):
     from Thunder.bot.plugins import admin
 
     status_msg = SimpleNamespace(id=77)
@@ -521,32 +521,18 @@ async def test_restart_bot_execs_resolved_script_and_preserves_flags(monkeypatch
     async def fake_add_restart(msg_id, chat_id):
         calls.append(("db", msg_id, chat_id))
 
+    def request_restart():
+        calls.append(("request_restart",))
+        return True
+
     monkeypatch.setattr(admin, "reply", fake_reply)
     monkeypatch.setattr(admin.db, "add_restart_message", fake_add_restart)
-    monkeypatch.setattr(admin, "_flush_for_exec", lambda: calls.append(("flush",)))
-    monkeypatch.setattr(admin.os, "chdir", lambda path: calls.append(("chdir", pathlib.Path(path))))
-    monkeypatch.setattr(admin.os, "execv", lambda exe, argv: calls.append(("execv", exe, argv)))
-    monkeypatch.setattr(admin.sys, "argv", ["Thunder", "--verbose"])
-    monkeypatch.setattr(admin.shutil, "which", lambda _name: "/bin/bash")
+    monkeypatch.setattr(admin, "request_restart", request_restart)
 
     msg = SimpleNamespace(chat=SimpleNamespace(id=999))
     await admin.restart_bot(None, msg)
 
-    assert ("db", 77, 999) in calls
-    assert ("flush",) in calls
-    assert ("chdir", REPO) in calls
-    exec_call = next(c for c in calls if c[0] == "execv")
-    if os.name == "nt":
-        assert exec_call == ("execv", sys.executable, [sys.executable, "-m", "Thunder", "--verbose"])
-    else:
-        assert exec_call == ("execv", "/bin/bash", ["bash", str(REPO / "thunder.sh"), "--verbose"])
-
-    calls.clear()
-    monkeypatch.setattr(admin.shutil, "which", lambda _name: None)
-    await admin.restart_bot(None, msg)
-    assert next(c for c in calls if c[0] == "execv") == (
-        "execv", sys.executable, [sys.executable, "-m", "Thunder", "--verbose"]
-    )
+    assert calls == [("db", 77, 999), ("request_restart",)]
 
 
 @pytest.mark.parametrize(

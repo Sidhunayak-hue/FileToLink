@@ -2,20 +2,38 @@
 
 import asyncio
 import datetime
+import secrets
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
-from pymongo import AsyncMongoClient, WriteConcern
+from pymongo import AsyncMongoClient, ReadPreference, WriteConcern
 from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.errors import ConfigurationError, DuplicateKeyError, InvalidURI
 
 from Thunder.utils.config_values import ConfigError
 from Thunder.utils.logger import logger
+from Thunder.utils.timeouts import DB_INDEX_TIMEOUT_SECONDS, DB_OPERATION_TIMEOUT_SECONDS, db_timeout
+from Thunder.utils.ttl_cache import MISSING, TTLCache
 from Thunder.vars import Var
 
 PREFLIGHT_COLLECTION = "_preflight"
+BAN_CACHE_TTL_SECONDS = 60
+BAN_CACHE_MAX_ITEMS = 4096
+KNOWN_USER_TTL_SECONDS = 3600
+KNOWN_USER_MAX_ITEMS = 8192
+
+def _uri_has_timeout_ms(uri: str) -> bool:
+    try:
+        options = parse_qs(urlsplit(uri).query, keep_blank_values=True)
+    except ValueError:
+        return False
+    return any(key.lower() == "timeoutms" for key in options)
+
 
 class Database:
     def __init__(self, uri: str, database_name: str, *args, **kwargs):
+        if not _uri_has_timeout_ms(uri):
+            kwargs.setdefault("timeoutMS", int(DB_OPERATION_TIMEOUT_SECONDS * 1000))
         kwargs.setdefault("serverSelectionTimeoutMS", 10000)
         kwargs.setdefault("connectTimeoutMS", 20000)
         try:
@@ -35,6 +53,35 @@ class Database:
         self.restart_message_col: AsyncCollection = self.db.restart_message
         self.files_col: AsyncCollection = self.db.files
         self.file_ingest_locks_col: AsyncCollection = self.db.file_ingest_locks
+        self._ban_cache: TTLCache[tuple[str, int], dict[str, Any] | None] = TTLCache(
+            BAN_CACHE_TTL_SECONDS, BAN_CACHE_MAX_ITEMS
+        )
+        self._ban_generation = 0
+        self._known_users: TTLCache[int, bool] = TTLCache(
+            KNOWN_USER_TTL_SECONDS, KNOWN_USER_MAX_ITEMS
+        )
+        self._known_users_generation = 0
+
+    def _remember_user(self, user_id: int, generation: int) -> None:
+        if generation == self._known_users_generation:
+            self._known_users.set(user_id, True)
+
+    def invalidate_ban_cache(self, field: str, target_id: int) -> None:
+        self._ban_generation += 1
+        self._ban_cache.pop((field, target_id))
+
+    async def _find_ban(
+        self, collection: AsyncCollection, field: str, target_id: int
+    ) -> dict[str, Any] | None:
+        cache_key = (field, target_id)
+        cached = self._ban_cache.get(cache_key, MISSING)
+        if cached is not MISSING:
+            return cached
+        generation = self._ban_generation
+        record = await collection.find_one({field: target_id})
+        if generation == self._ban_generation:
+            self._ban_cache.set(cache_key, record)
+        return record
 
     async def _deduplicate_users(self) -> None:
         pipeline = [
@@ -46,30 +93,33 @@ class Database:
         if keep_ids:
             result = await self.col.delete_many({"_id": {"$nin": keep_ids}})
             if result.deleted_count > 0:
+                self._known_users_generation += 1
+                self._known_users.clear()
                 logger.warning(f"Deduplicated {result.deleted_count} duplicate user documents.")
 
     async def ensure_indexes(self, *, raise_on_error: bool = True) -> bool:
         try:
-            await self.banned_users_col.create_index("user_id", unique=True)
-            await self.banned_channels_col.create_index("channel_id", unique=True)
-            await self.token_col.create_index("token", unique=True)
-            await self.authorized_users_col.create_index("user_id", unique=True)
-            try:
-                await self.col.create_index("id", unique=True)
-            except DuplicateKeyError:
-                logger.warning("Duplicate users found, deduplicating...")
-                await self._deduplicate_users()
-                await self.col.create_index("id", unique=True)
-            await self.token_col.create_index("expires_at", expireAfterSeconds=0)
-            await self.token_col.create_index("activated")
-            await self.restart_message_col.create_index("message_id", unique=True)
-            await self.restart_message_col.create_index("timestamp", expireAfterSeconds=3600)
-            await self.files_col.create_index("file_unique_id", unique=True)
-            await self.files_col.create_index("public_hash", unique=True)
-            await self.files_col.create_index("canonical_message_id", unique=True)
-            await self.files_col.create_index("created_at")
-            await self.files_col.create_index("last_seen_at")
-            await self.file_ingest_locks_col.create_index("expires_at", expireAfterSeconds=0)
+            with db_timeout(DB_INDEX_TIMEOUT_SECONDS):
+                await self.banned_users_col.create_index("user_id", unique=True)
+                await self.banned_channels_col.create_index("channel_id", unique=True)
+                await self.token_col.create_index("token", unique=True)
+                await self.authorized_users_col.create_index("user_id", unique=True)
+                try:
+                    await self.col.create_index("id", unique=True)
+                except DuplicateKeyError:
+                    logger.warning("Duplicate users found, deduplicating...")
+                    await self._deduplicate_users()
+                    await self.col.create_index("id", unique=True)
+                await self.token_col.create_index("expires_at", expireAfterSeconds=0)
+                await self.token_col.create_index("activated")
+                await self.restart_message_col.create_index("message_id", unique=True)
+                await self.restart_message_col.create_index("timestamp", expireAfterSeconds=3600)
+                await self.files_col.create_index("file_unique_id", unique=True)
+                await self.files_col.create_index("public_hash", unique=True)
+                await self.files_col.create_index("canonical_message_id", unique=True)
+                await self.files_col.create_index("created_at")
+                await self.files_col.create_index("last_seen_at")
+                await self.file_ingest_locks_col.create_index("expires_at", expireAfterSeconds=0)
 
             logger.debug("Database indexes ensured.")
             return True
@@ -105,12 +155,16 @@ class Database:
             raise
 
     async def add_user(self, user_id: int) -> bool:
+        if user_id in self._known_users:
+            return False
+        generation = self._known_users_generation
         try:
             result = await self.col.update_one(
                 {'id': user_id},
                 {'$setOnInsert': self.new_user(user_id)},
                 upsert=True
             )
+            self._remember_user(user_id, generation)
             if result.upserted_id:
                 logger.debug(f"Added new user {user_id} to database.")
                 return True
@@ -122,8 +176,13 @@ class Database:
 
     async def is_user_exist(self, user_id: int) -> bool:
         """Read-only existence check. For user registration, use add_user() instead."""
+        if user_id in self._known_users:
+            return True
+        generation = self._known_users_generation
         try:
             user = await self.col.find_one({'id': user_id}, {'_id': 1})
+            if user:
+                self._remember_user(user_id, generation)
             return bool(user)
         except Exception as e:
             logger.error(f"Error in is_user_exist for user {user_id}: {e}", exc_info=True)
@@ -177,6 +236,8 @@ class Database:
             return self.col.find({"_id": {"$exists": False}})
 
     async def delete_user(self, user_id: int):
+        self._known_users_generation += 1
+        self._known_users.pop(user_id)
         try:
             await self.col.delete_one({'id': user_id})
             logger.debug(f"Deleted user {user_id}.")
@@ -196,11 +257,14 @@ class Database:
                 "banned_by": banned_by,
                 "reason": reason
             }
-            await self.banned_users_col.update_one(
-                {"user_id": user_id},
-                {"$set": ban_data},
-                upsert=True
-            )
+            try:
+                await self.banned_users_col.update_one(
+                    {"user_id": user_id},
+                    {"$set": ban_data},
+                    upsert=True
+                )
+            finally:
+                self.invalidate_ban_cache("user_id", user_id)
             logger.debug(f"Added/Updated banned user {user_id}. Reason: {reason}")
         except Exception as e:
             logger.error(f"Error in add_banned_user for user {user_id}: {e}", exc_info=True)
@@ -208,7 +272,10 @@ class Database:
 
     async def remove_banned_user(self, user_id: int) -> bool:
         try:
-            result = await self.banned_users_col.delete_one({"user_id": user_id})
+            try:
+                result = await self.banned_users_col.delete_one({"user_id": user_id})
+            finally:
+                self.invalidate_ban_cache("user_id", user_id)
             if result.deleted_count > 0:
                 logger.debug(f"Removed banned user {user_id}.")
                 return True
@@ -218,11 +285,7 @@ class Database:
             return False
 
     async def is_user_banned(self, user_id: int) -> dict[str, Any] | None:
-        try:
-            return await self.banned_users_col.find_one({"user_id": user_id})
-        except Exception as e:
-            logger.error(f"Error in is_user_banned for user {user_id}: {e}", exc_info=True)
-            return None
+        return await self._find_ban(self.banned_users_col, "user_id", user_id)
 
     async def add_banned_channel(
         self, channel_id: int, banned_by: int | None = None,
@@ -235,11 +298,14 @@ class Database:
                 "banned_by": banned_by,
                 "reason": reason
             }
-            await self.banned_channels_col.update_one(
-                {"channel_id": channel_id},
-                {"$set": ban_data},
-                upsert=True
-            )
+            try:
+                await self.banned_channels_col.update_one(
+                    {"channel_id": channel_id},
+                    {"$set": ban_data},
+                    upsert=True
+                )
+            finally:
+                self.invalidate_ban_cache("channel_id", channel_id)
             logger.debug(f"Added/Updated banned channel {channel_id}. Reason: {reason}")
         except Exception as e:
             logger.error(f"Error in add_banned_channel for channel {channel_id}: {e}", exc_info=True)
@@ -247,7 +313,10 @@ class Database:
 
     async def remove_banned_channel(self, channel_id: int) -> bool:
         try:
-            result = await self.banned_channels_col.delete_one({"channel_id": channel_id})
+            try:
+                result = await self.banned_channels_col.delete_one({"channel_id": channel_id})
+            finally:
+                self.invalidate_ban_cache("channel_id", channel_id)
             if result.deleted_count > 0:
                 logger.debug(f"Removed banned channel {channel_id}.")
                 return True
@@ -257,11 +326,7 @@ class Database:
             return False
 
     async def is_channel_banned(self, channel_id: int) -> dict[str, Any] | None:
-        try:
-            return await self.banned_channels_col.find_one({"channel_id": channel_id})
-        except Exception as e:
-            logger.error(f"Error in is_channel_banned for channel {channel_id}: {e}", exc_info=True)
-            return None
+        return await self._find_ban(self.banned_channels_col, "channel_id", channel_id)
 
     async def save_main_token(
         self,
@@ -282,7 +347,7 @@ class Database:
                 },
                 upsert=True
             )
-            logger.debug(f"Saved main token {token_value} for user {user_id} with activated status {activated}.")
+            logger.debug(f"Saved main token for user {user_id} with activated status {activated}.")
         except Exception as e:
             logger.error(f"Error saving main token for user {user_id}: {e}", exc_info=True)
             raise
@@ -313,6 +378,11 @@ class Database:
         except Exception as e:
             logger.error(f"Error deleting restart message {message_id}: {e}", exc_info=True)
 
+    async def is_user_authorized_strict(self, user_id: int) -> bool:
+        """Check authorization without converting a database outage into a denial."""
+        user = await self.authorized_users_col.find_one({"user_id": user_id}, {"_id": 1})
+        return bool(user)
+
     async def is_user_authorized(self, user_id: int) -> bool:
         try:
             user = await self.authorized_users_col.find_one({'user_id': user_id}, {'_id': 1})
@@ -321,11 +391,23 @@ class Database:
             logger.error(f"Error in is_user_authorized for user {user_id}: {e}", exc_info=True)
             return False
 
-    async def get_file_by_unique_id(self, file_unique_id: str) -> dict[str, Any] | None:
+    async def get_file_by_unique_id(
+        self,
+        file_unique_id: str,
+        *,
+        primary: bool = False,
+        raise_on_error: bool = True,
+    ) -> dict[str, Any] | None:
+        collection = (
+            self.files_col.with_options(read_preference=ReadPreference.PRIMARY)
+            if primary else self.files_col
+        )
         try:
-            return await self.files_col.find_one({"file_unique_id": file_unique_id})
+            return await collection.find_one({"file_unique_id": file_unique_id})
         except Exception as e:
             logger.error(f"Error getting file by unique_id {file_unique_id}: {e}", exc_info=True)
+            if raise_on_error:
+                raise
             return None
 
     async def get_file_by_hash(
@@ -362,13 +444,25 @@ class Database:
             )
             raise
 
-    async def replace_file_record(self, file_record: dict[str, Any]) -> None:
+    async def replace_file_record(
+        self,
+        file_record: dict[str, Any],
+        *,
+        expected_canonical_message_id: int | None = None,
+    ) -> bool:
+        """Replace a stale canonical record only if it is still the expected version."""
+        query: dict[str, Any] = {"file_unique_id": file_record["file_unique_id"]}
+        if expected_canonical_message_id is None:
+            query["canonical_message_id"] = {"$exists": False}
+        else:
+            query["canonical_message_id"] = expected_canonical_message_id
         try:
-            await self.files_col.replace_one(
-                {"file_unique_id": file_record["file_unique_id"]},
+            result = await self.files_col.replace_one(
+                query,
                 file_record,
-                upsert=True
+                upsert=False,
             )
+            return bool(result.matched_count or result.upserted_id)
         except Exception as e:
             logger.error(
                 f"Error replacing canonical file record for {file_record.get('file_unique_id')}: {e}",
@@ -403,18 +497,21 @@ class Database:
         file_unique_id: str,
         *,
         ttl_seconds: int = 60
-    ) -> bool:
+    ) -> str | None:
+        """Acquire an expiring ingest lease and return its unguessable owner token."""
         now = datetime.datetime.now(datetime.UTC)
+        owner_token = secrets.token_urlsafe(24)
         claim_fields = {
             "created_at": now,
-            "expires_at": now + datetime.timedelta(seconds=ttl_seconds)
+            "expires_at": now + datetime.timedelta(seconds=ttl_seconds),
+            "owner_token": owner_token,
         }
         try:
             await self.file_ingest_locks_col.insert_one({
                 "_id": file_unique_id,
                 **claim_fields
             })
-            return True
+            return owner_token
         except DuplicateKeyError:
             try:
                 result = await self.file_ingest_locks_col.find_one_and_update(
@@ -430,7 +527,7 @@ class Database:
                     },
                     return_document=False
                 )
-                return bool(result)
+                return owner_token if result else None
             except Exception as e:
                 logger.error(f"Error updating ingest claim for {file_unique_id}: {e}", exc_info=True)
                 raise
@@ -438,10 +535,37 @@ class Database:
             logger.error(f"Error acquiring ingest claim for {file_unique_id}: {e}", exc_info=True)
             raise
 
-    async def release_file_ingest_claim(self, file_unique_id: str) -> bool:
+    async def renew_file_ingest_claim(
+        self,
+        file_unique_id: str,
+        owner_token: str,
+        *,
+        ttl_seconds: int = 60,
+    ) -> bool:
+        """Extend a distributed ingest lease only while this worker still owns it."""
+        now = datetime.datetime.now(datetime.UTC)
         try:
-            await self.file_ingest_locks_col.delete_one({"_id": file_unique_id})
-            return True
+            result = await self.file_ingest_locks_col.update_one(
+                {
+                    "_id": file_unique_id,
+                    "owner_token": owner_token,
+                    "expires_at": {"$gt": now},
+                },
+                {"$set": {"expires_at": now + datetime.timedelta(seconds=ttl_seconds)}},
+            )
+            return bool(result.matched_count)
+        except Exception as e:
+            logger.error(f"Error renewing ingest claim for {file_unique_id}: {e}", exc_info=True)
+            raise
+
+    async def release_file_ingest_claim(self, file_unique_id: str, owner_token: str) -> bool:
+        """Release only the lease still owned by this worker."""
+        try:
+            result = await self.file_ingest_locks_col.delete_one({
+                "_id": file_unique_id,
+                "owner_token": owner_token,
+            })
+            return bool(result.deleted_count)
         except Exception as e:
             logger.error(f"Error releasing ingest claim for {file_unique_id}: {e}", exc_info=True)
             return False

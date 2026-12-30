@@ -215,3 +215,22 @@ async def test_unknown_template_variable_fails_loudly():
     """undefined_behavior="strict" must raise, not render an empty slot."""
     with pytest.raises(minijinja.TemplateError):
         render_template.template_env.render_template("req.html", file_name="x")
+
+
+
+async def test_player_module_is_pinned_with_subresource_integrity():
+    page = await render_template.render_media_page(
+        "clip.mp4", URL_WITH_AMPERSAND, mime_type="video/mp4"
+    )
+    assert 'id="moviPlayerScript"' in page
+    assert 'integrity="sha384-MiadXwbnxmwu8zgutuLZHSnaqFF26QjXlnmi3y5MvCedBkHThmEs5+F+ZeRx9m+y"' in page
+    assert 'crossorigin="anonymous"' in page
+    assert "playerFallback" in page
+
+
+async def test_non_media_page_does_not_load_external_player_module():
+    page = await render_template.render_media_page(
+        "doc.pdf", URL_WITH_AMPERSAND, mime_type="application/pdf"
+    )
+    assert 'id="moviPlayerScript"' not in page
+    assert "playerFallback" not in page

@@ -1,8 +1,16 @@
 """FloodWait policy: sleep the integer wait, retry once by default, re-raise after `attempts`."""
+import os
+import pathlib
+import subprocess
+import sys
+from typing import cast
+
 import pytest
 from pyrogram.errors import FloodPremiumWait, FloodWait
 
 from Thunder.utils import flood_wait
+
+REPO = pathlib.Path(__file__).resolve().parent.parent
 
 
 @pytest.fixture
@@ -188,6 +196,64 @@ async def test_with_flood_retry_also_sleeps_out_a_premium_wait(sleeps):
     assert sleeps == [4]
 
 
+async def test_a_wait_over_the_budget_is_raised_instead_of_slept(sleeps):
+    calls = []
+
+    async def call():
+        calls.append(1)
+        raise FloodWait(value=3600)
+
+    with pytest.raises(FloodWait):
+        await flood_wait.with_flood_retry(call, max_wait=300)
+    assert calls == [1], "no retry after an unbounded wait"
+    assert sleeps == [], "a wait over the budget must never be slept"
+
+
+async def test_a_flood_that_consumes_the_deadline_keeps_its_value(sleeps):
+    """Regression: after sleeping, do not retry with an already-expired deadline."""
+    calls = []
+
+    async def call():
+        calls.append(1)
+        raise FloodWait(value=5)
+
+    class Expiring:
+        def __init__(self):
+            self.values = [20, 0]
+
+        def remaining(self):
+            return self.values.pop(0)
+
+        def capped(self, max_wait):
+            remaining = self.remaining()
+            return remaining if max_wait is None else min(max_wait, remaining)
+
+    deadline = cast(flood_wait.Deadline, Expiring())
+    with pytest.raises(FloodWait) as caught:
+        await flood_wait.with_flood_retry(call, deadline=deadline)
+    assert caught.value.value == 5
+    assert calls == [1], "the flood is re-raised instead of retried into a timeout"
+    assert sleeps == [5]
+
+
+async def test_a_deadline_counts_down():
+    deadline = flood_wait.Deadline(30)
+    assert 0 < deadline.remaining() <= 30
+
+
+async def test_a_wait_within_the_budget_is_slept(sleeps):
+    calls = []
+
+    async def call():
+        calls.append(1)
+        if len(calls) == 1:
+            raise FloodWait(value=5)
+        return "ok"
+
+    assert await flood_wait.with_flood_retry(call, max_wait=5) == "ok"
+    assert sleeps == [5]
+
+
 async def test_with_flood_retry_rejects_non_positive_attempts():
     async def noop():
         return None
@@ -204,3 +270,61 @@ def test_numeric_strings_and_floats_are_accepted():
     assert flood_wait.flood_wait_seconds(err) == 1.5
     err.value = 1.5
     assert flood_wait.flood_wait_seconds(err) == 1.5
+
+
+def test_huge_finite_wait_is_capped():
+    for huge in (
+        flood_wait.MAX_FLOOD_WAIT_SECONDS + 100,
+        10**20,
+        float(flood_wait.MAX_FLOOD_WAIT_SECONDS * 2),
+    ):
+        err = FloodWait(value=0)
+        err.value = huge
+        assert flood_wait.flood_wait_seconds(err) == flood_wait.MAX_FLOOD_WAIT_SECONDS
+
+
+def test_missing_value_attribute_falls_back_to_unknown_wait(caplog):
+    err = FloodWait(value=5)
+    del err.value
+    with caplog.at_level("WARNING"):
+        assert flood_wait.flood_wait_seconds(err) == flood_wait.UNKNOWN_WAIT
+    assert len(caplog.records) == 1
+
+
+def test_huge_digit_string_warns_truncated_and_falls_back(caplog):
+    huge = "9" * 5000
+    with caplog.at_level("WARNING"):
+        assert flood_wait.flood_wait_seconds(FloodWait(value=huge)) == flood_wait.UNKNOWN_WAIT
+    assert len(caplog.records) == 1
+    assert "9" * 100 not in caplog.text
+    assert "..." in caplog.text
+
+
+def test_the_budget_rejects_non_finite_and_clamps_negative_waits():
+    budget = flood_wait.FloodBudget(max_retries=2, max_seconds=10)
+    for bad in (float("nan"), float("inf"), float("-inf"), 10**400):
+        assert budget.claim(bad) is False
+    assert (budget.retries, budget.total_wait) == (0, 0.0)
+
+    assert budget.claim(-15) is True
+    assert (budget.retries, budget.total_wait) == (1, 0.0)
+
+
+async def test_long_waits_are_refused_by_default(sleeps):
+    """Regression: calls without a limit could hold a worker for as long as Telegram asked."""
+    async def call():
+        raise FloodWait(value=3600)
+
+    with pytest.raises(FloodWait):
+        await flood_wait.with_flood_retry(call)
+    assert sleeps == []
+
+
+def test_the_library_leaves_long_waits_to_the_bot():
+    """Regression: at 600 the library slept out every wait the 300 s limit was meant to refuse."""
+    env = {key: value for key, value in os.environ.items() if key != "SLEEP_THRESHOLD"}
+    result = subprocess.run(
+        [sys.executable, "-c", "from Thunder.vars import Var; print(Var.SLEEP_THRESHOLD)"],
+        cwd=REPO, env=env, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert int(result.stdout) < flood_wait.DEFAULT_MAX_FLOOD_WAIT_SECONDS

@@ -29,11 +29,18 @@ class QueueFullError(Exception):
     pass
 
 
+class UserQueueFullError(QueueFullError):
+    """One user has reached their individual queued/in-flight request limit."""
+
+
+
 class RateLimiter:
     def __init__(self):
         self.request_queue: deque = deque()
         self.priority_queue: deque = deque()
         self.user_queue_counts: dict[int, int] = {}
+        # Bound priority bursts so regular users cannot starve under sustained premium load.
+        self._priority_streak = 0
 
         self.request_event: asyncio.Event = asyncio.Event()
         self.request_lock: asyncio.Lock = asyncio.Lock()
@@ -48,6 +55,8 @@ class RateLimiter:
         self.auth_cache: dict[int, tuple[bool, float]] = {}
         self.auth_cache_ttl_seconds: int = 300
         self.max_auth_cache_size: int = 4096
+        self._auth_invalidation_gen = 0
+        self.max_tracked_keys = 8192
 
         self._initialization_error = False
         self._shutdown = False
@@ -62,6 +71,7 @@ class RateLimiter:
             self.max_requests_per_period = Var.MAX_FILES_PER_PERIOD
             self.rate_limit_period_seconds = Var.RATE_LIMIT_PERIOD_MINUTES * 60
             self.max_queue_size = Var.MAX_QUEUE_SIZE
+            self.max_queue_per_user = Var.MAX_QUEUE_PER_USER
             self.enabled = Var.RATE_LIMIT_ENABLED
             self.global_rate_limit_enabled = Var.GLOBAL_RATE_LIMIT
             self.max_global_requests_per_minute = Var.MAX_GLOBAL_REQUESTS_PER_MINUTE
@@ -81,6 +91,7 @@ class RateLimiter:
             self.max_requests_per_period = 5
             self.rate_limit_period_seconds = 60
             self.max_queue_size = 100
+            self.max_queue_per_user = 10
             self.enabled = False
             self.global_rate_limit_enabled = False
             self.max_global_requests_per_minute = 60
@@ -97,6 +108,9 @@ class RateLimiter:
         if self.max_queue_size <= 0:
             logger.error("Invalid MAX_QUEUE_SIZE: must be > 0.")
             is_valid = False
+        if self.max_queue_per_user <= 0:
+            logger.error("Invalid MAX_QUEUE_PER_USER: must be > 0.")
+            is_valid = False
         if self.global_rate_limit_enabled and self.max_global_requests_per_minute <= 0:
             logger.error("Invalid MAX_GLOBAL_REQUESTS_PER_MINUTE: must be > 0 when global rate limit is enabled.")
             is_valid = False
@@ -105,7 +119,14 @@ class RateLimiter:
     def is_owner(self, user_id: int) -> bool:
         return user_id == Var.OWNER_ID
 
-    async def is_authorized_user(self, user_id: int) -> bool:
+    def invalidate_auth_cache(self, user_id: int | None = None) -> None:
+        self._auth_invalidation_gen += 1
+        if user_id is None:
+            self.auth_cache.clear()
+        else:
+            self.auth_cache.pop(user_id, None)
+
+    async def lookup_authorized(self, user_id: int) -> bool:
         current_time = time.time()
         if user_id in self.auth_cache:
             is_auth, timestamp = self.auth_cache[user_id]
@@ -114,11 +135,16 @@ class RateLimiter:
                 return is_auth
             self.auth_cache.pop(user_id, None)
 
-        try:
-            authorized_user = await db.authorized_users_col.find_one({"user_id": user_id})
-            is_auth = bool(authorized_user)
+        generation = self._auth_invalidation_gen
+        authorized_user = await db.authorized_users_col.find_one({"user_id": user_id})
+        is_auth = bool(authorized_user)
+        if generation == self._auth_invalidation_gen:
             self._store_auth_cache(user_id, is_auth, current_time)
-            return is_auth
+        return is_auth
+
+    async def is_authorized_user(self, user_id: int) -> bool:
+        try:
+            return await self.lookup_authorized(user_id)
         except Exception as e:
             logger.error(f"Database error checking authorized user {user_id}: {e}")
             return False
@@ -143,6 +169,12 @@ class RateLimiter:
             return 'authorized'
         return 'regular'
 
+    def _drop_stale_users(self, current_time: float) -> None:
+        cutoff = current_time - self.rate_limit_period_seconds
+        for uid, timestamps in list(self.user_requests.items()):
+            if not timestamps or timestamps[-1] <= cutoff:
+                self.user_requests.pop(uid, None)
+
     async def check_limits(self, user_id: int, record: bool = True) -> bool:
         if not self.enabled or self._initialization_error or self.is_owner(user_id):
             return True
@@ -165,6 +197,11 @@ class RateLimiter:
                 return False
 
         if record:
+            if self.max_tracked_keys > 0 and user_id not in self.user_requests:
+                if len(self.user_requests) >= self.max_tracked_keys:
+                    self._drop_stale_users(current_time)
+                    if len(self.user_requests) >= self.max_tracked_keys:
+                        return False
             if self.global_rate_limit_enabled:
                 self.global_requests.append(current_time)
             self.user_requests.setdefault(user_id, deque()).append(current_time)
@@ -199,6 +236,10 @@ class RateLimiter:
             if self.is_shutdown:
                 raise RuntimeError("rate limiter is shut down")
             total_queued = len(self.request_queue) + len(self.priority_queue)
+            if user_id > 0 and self.user_queue_counts.get(user_id, 0) >= min(
+                self.max_queue_per_user, max(1, self.max_queue_size - 1)
+            ):
+                raise UserQueueFullError("User queue limit reached")
             if total_queued >= self.max_queue_size:
                 raise QueueFullError("Queue is full")
 
@@ -220,10 +261,17 @@ class RateLimiter:
                 await self.request_event.wait()
 
                 async with self.request_lock:
-                    if self.priority_queue:
+                    if self.priority_queue and (
+                        not self.request_queue or self._priority_streak < 5
+                    ):
                         queue, queue_type = self.priority_queue, "priority"
-                    else:
+                        self._priority_streak += 1
+                    elif self.request_queue:
                         queue, queue_type = self.request_queue, "regular"
+                        self._priority_streak = 0
+                    else:
+                        queue, queue_type = self.priority_queue, "priority"
+                        self._priority_streak += 1
                     if not queue:
                         self.request_event.clear()
                         continue
@@ -445,6 +493,10 @@ async def handle_rate_limited_request(bot: Client, message: Message, handler: Ca
     try:
         await rate_limiter.add_to_queue(handler, user_id, file_identifier, bot, message, *args, **kwargs)
         logger.debug(f"Request for user {user_id} queued.")
+    except UserQueueFullError:
+        logger.warning(f"Per-user queue limit reached for user {user_id}.")
+        if not is_channel:
+            await send_queue_full_message(bot, message, file_identifier)
     except QueueFullError:
         logger.warning(f"Queue full, request for user {user_id} rejected.")
         if not is_channel:

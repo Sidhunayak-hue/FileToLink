@@ -4,6 +4,7 @@ Every media type nests its metadata differently, so these helpers give the rest
 of the code one shape to work with.
 """
 
+import asyncio
 from collections.abc import Sequence
 from datetime import datetime as dt
 from typing import Any
@@ -15,7 +16,7 @@ from pyrogram.raw.core import TLObject
 from pyrogram.types import Message
 
 from Thunder.server.exceptions import FileNotFound
-from Thunder.utils.flood_wait import with_flood_retry
+from Thunder.utils.flood_wait import Deadline, with_flood_retry
 from Thunder.utils.logger import logger
 
 
@@ -32,23 +33,86 @@ def first_message(result: Message | Sequence[Message | None] | None) -> Message 
     return next(iter(as_messages(result)), None)
 
 
-async def fetch_message(client: Client, chat_id: int, message_id: int) -> Message | None:
-    """Fetch one message with sleep_threshold=0 so callers' flood budgets see every wait."""
-    peer = await client.resolve_peer(chat_id)
-    msg_id = raw.types.InputMessageID(id=message_id)
+_MAX_GET_MESSAGES_IDS = 200
+# wzgram reconnects a silent session when this ends, so it must be shorter than the 15s after
+# which a stream moves to another bot.
+_LOOKUP_TIMEOUT_SECONDS = 10
+
+
+async def _fetch_messages_chunk(
+    client: Client,
+    peer: Any,
+    ids: Sequence[int],
+    *,
+    deadline: Deadline | None = None,
+) -> list[Message]:
+    input_ids = [raw.types.InputMessageID(id=message_id) for message_id in ids]
     if isinstance(peer, raw.types.InputPeerChannel):
         channel = raw.types.InputChannel(channel_id=peer.channel_id, access_hash=peer.access_hash)
-        rpc: TLObject = raw.functions.channels.GetMessages(channel=channel, id=[msg_id])
+        rpc: TLObject = raw.functions.channels.GetMessages(channel=channel, id=input_ids)
     elif isinstance(peer, raw.base.InputChannel):
-        rpc = raw.functions.channels.GetMessages(channel=peer, id=[msg_id])
+        rpc = raw.functions.channels.GetMessages(channel=peer, id=input_ids)
     else:
-        rpc = raw.functions.messages.GetMessages(id=[msg_id])
+        rpc = raw.functions.messages.GetMessages(id=input_ids)
 
-    # Client.get_messages passes sleep_threshold=-1, absorbing waits inside wzgram.
-    raw_result = await client.invoke(rpc, sleep_threshold=0)
-    messages = await utils.parse_messages(client, raw_result, replies=0)
-    return first_message(messages)
+    if deadline is None:
+        raw_result = await client.invoke(rpc, sleep_threshold=0)
+        return as_messages(await utils.parse_messages(client, raw_result, replies=0))
+    remaining = deadline.remaining()
+    if remaining <= 0:
+        raise TimeoutError("deadline expired before message fetch")
+    async with asyncio.timeout(remaining):
+        raw_result = await client.invoke(rpc, sleep_threshold=0, timeout=_LOOKUP_TIMEOUT_SECONDS)
+        # Parsing can still resolve peers for incomplete service messages.
+        parsed = await utils.parse_messages(client, raw_result, replies=0)
+    return as_messages(parsed)
 
+
+async def fetch_messages(
+    client: Client,
+    chat_id: int,
+    message_ids: int | Sequence[int],
+    *,
+    deadline: Deadline | None = None,
+) -> list[Message]:
+    """Fetch messages with a raw invoke so callers see every flood wait.
+
+    Client.get_messages passes sleep_threshold=-1, which lets the library
+    absorb FloodWaits without a bound. resolve_peer() has no threshold
+    parameter, so callers without their own deadline pass one here to bound
+    cache misses too.
+    """
+    ids = [message_ids] if isinstance(message_ids, int) else list(message_ids)
+    if not ids:
+        return []
+    if deadline is None:
+        peer = await client.resolve_peer(chat_id)
+    else:
+        remaining = deadline.remaining()
+        if remaining <= 0:
+            raise TimeoutError("deadline expired before peer resolution")
+        async with asyncio.timeout(remaining):
+            peer = await client.resolve_peer(chat_id)
+    results: list[Message] = []
+    for start in range(0, len(ids), _MAX_GET_MESSAGES_IDS):
+        results.extend(await _fetch_messages_chunk(
+            client,
+            peer,
+            ids[start:start + _MAX_GET_MESSAGES_IDS],
+            deadline=deadline,
+        ))
+    return results
+
+
+async def fetch_message(
+    client: Client,
+    chat_id: int,
+    message_id: int,
+    *,
+    deadline: Deadline | None = None,
+) -> Message | None:
+    """Fetch one message without letting the library hide flood waits."""
+    return first_message(await fetch_messages(client, chat_id, [message_id], deadline=deadline))
 
 def get_media(message: Message) -> Any | None:
     for attr in ("audio", "document", "photo", "sticker", "animation", "video", "voice", "video_note"):
