@@ -22,7 +22,7 @@ from Thunder.utils.bot_utils import (
 from Thunder.utils.canonical_files import get_or_create_canonical_file
 from Thunder.utils.database import db
 from Thunder.utils.decorators import check_banned, get_shortener_status, require_token
-from Thunder.utils.file_properties import as_messages
+from Thunder.utils.file_properties import as_messages, get_uniqid
 from Thunder.utils.flood_wait import with_flood_retry
 from Thunder.utils.force_channel import force_channel_check
 from Thunder.utils.logger import logger
@@ -338,6 +338,10 @@ async def channel_receive_handler(bot: Client, msg: Message):
                 reply_to_message_id = int(canonical_record["canonical_message_id"])
             else:
                 if not stored_msg:
+                    if not get_uniqid(message):
+                        if notification_msg:
+                            await safe_edit_message(notification_msg, MSG_ERROR_PROCESSING_MEDIA)
+                        return
                     stored_msg = await fwd_media(message)
                     if not stored_msg:
                         logger.error(
@@ -448,6 +452,11 @@ async def process_single(
             canonical_reply_id = int(canonical_record["canonical_message_id"])
         else:
             if not stored_msg:
+                if not get_uniqid(file_msg):
+                    deferred_msg = notification_msg or status_msg
+                    if deferred_msg:
+                        await safe_edit_message(deferred_msg, MSG_ERROR_PROCESSING_MEDIA)
+                    return None
                 stored_msg = await fwd_media(file_msg)
                 if not stored_msg:
                     logger.error(f"Failed to forward media for message {file_msg.id}. Skipping.")
