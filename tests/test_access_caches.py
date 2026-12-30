@@ -88,6 +88,12 @@ class TestBanCache:
 
 
 class TestForceChannelCache:
+    @pytest.fixture(autouse=True)
+    def clear_membership_cache(self):
+        force_channel._member_cache.clear()
+        yield
+        force_channel._member_cache.clear()
+
     @pytest.fixture
     def channel(self, monkeypatch):
         monkeypatch.setattr(Var, "FORCE_CHANNEL_ID", -100123)
@@ -144,6 +150,8 @@ async def test_database_outage_costs_one_timeout(monkeypatch, tokens_on, shorten
     """Regression: a prefetch and the check after it each waited for the database to time out."""
     from Thunder.bot.plugins import stream
 
+    db.invalidate_ban_cache("user_id", USER)
+    db._known_users.clear()
     monkeypatch.setattr(Var, "TOKEN_ENABLED", tokens_on, raising=False)
     monkeypatch.setattr(Var, "SHORTEN_MEDIA_LINKS", shorten)
     monkeypatch.setattr(Var, "FORCE_CHANNEL_ID", None)
@@ -191,6 +199,12 @@ class TestChannelBanCache:
 
 
 class TestKnownUsers:
+    @pytest.fixture(autouse=True)
+    def clear_known_users(self):
+        db._known_users.clear()
+        yield
+        db._known_users.clear()
+
     @pytest.fixture
     def users(self, monkeypatch):
         """A users collection that counts its calls."""
