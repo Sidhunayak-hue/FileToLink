@@ -147,8 +147,15 @@ async def get_file_by_unique_id(
         cached = _cache_get(_cache_by_unique_id, file_unique_id)
         if cached:
             return cached
-    record = await db.get_file_by_unique_id(file_unique_id, primary=primary)
-    return _remember(record) if record else None
+    record = (
+        await db.get_file_by_unique_id(file_unique_id, primary=True)
+        if primary else await db.get_file_by_unique_id(file_unique_id)
+    )
+    if record:
+        return _remember(record)
+    if primary:
+        _cache_by_unique_id.pop(file_unique_id, None)
+    return None
 
 async def get_file_by_hash(
     public_hash: str,
