@@ -11,18 +11,31 @@ from functools import partial
 from typing import Any
 
 from pyrogram import Client, enums, filters
-from pyrogram.errors import InputUserDeactivated, MessageDeleteForbidden, MessageIdInvalid, MessageNotModified, UserIsBlocked
+from pyrogram.errors import (
+    InputUserDeactivated,
+    MessageDeleteForbidden,
+    MessageIdInvalid,
+    MessageNotModified,
+    UserIsBlocked,
+)
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from Thunder.bot import StreamBot
 from Thunder.utils.bot_utils import (
-    escape_markdown, gen_canonical_links, gen_links, is_admin, log_newusr, notify_own,
-    reply_user_err, run_in_background, send_to_storage,
+    escape_markdown,
+    gen_canonical_links,
+    gen_links,
+    is_admin,
+    log_newusr,
+    notify_own,
+    reply_user_err,
+    run_in_background,
+    send_to_storage,
 )
 from Thunder.utils.canonical_files import get_or_create_canonical_file
 from Thunder.utils.database import db
 from Thunder.utils.decorators import check_banned, get_shortener_status, require_token
-from Thunder.utils.file_properties import as_messages, fetch_messages, get_media, get_uniqid
+from Thunder.utils.file_properties import fetch_messages, get_media, get_uniqid
 from Thunder.utils.flood_wait import Deadline, with_flood_retry
 from Thunder.utils.force_channel import force_channel_check
 from Thunder.utils.logger import logger
@@ -48,7 +61,6 @@ from Thunder.utils.messages import (
     MSG_PROCESSING_FILE,
     MSG_PROCESSING_REQUEST,
     MSG_PROCESSING_RESULT,
-    MSG_PROCESSING_STATUS,
 )
 from Thunder.utils.rate_limiter import handle_rate_limited_request
 from Thunder.vars import Var
