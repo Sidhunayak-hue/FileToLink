@@ -23,6 +23,7 @@ from Thunder.utils.public_host import (
     platform_host_source,
     resolve_public_host,
 )
+from Thunder.utils.tuning import auto_env_int, auto_stream_cap
 
 load_config_env()
 
