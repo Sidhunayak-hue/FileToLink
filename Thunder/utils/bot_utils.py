@@ -6,7 +6,7 @@ notifications that go to the owner or the log channel.
 
 import asyncio
 from typing import Any
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from urllib.parse import quote
 
 from pyrogram import Client
@@ -38,7 +38,7 @@ def _background_task_done(task: asyncio.Task[Any]) -> None:
         logger.error(f"Background task failed: {error}", exc_info=error)
 
 
-def run_in_background(coro: Awaitable[Any]) -> asyncio.Task[Any]:
+def run_in_background(coro: Coroutine[Any, Any, Any]) -> asyncio.Task[Any]:
     task = asyncio.create_task(coro)
     background_tasks.add(task)
     task.add_done_callback(_background_task_done)
