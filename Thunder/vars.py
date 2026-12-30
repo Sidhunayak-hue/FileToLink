@@ -45,7 +45,7 @@ class Var:
         for char in NAME.strip()
     ) or "Thunder"
 
-    SLEEP_THRESHOLD: int = int_env("SLEEP_THRESHOLD", 600, minimum=0)
+    SLEEP_THRESHOLD: int = int_env("SLEEP_THRESHOLD", 240, minimum=0)
     WORKERS: int = int_env("WORKERS", 8, minimum=1)
     MAX_CONCURRENT_STREAMS_TOTAL: int = auto_env_int(
         "MAX_CONCURRENT_STREAMS_TOTAL", auto_stream_cap(), minimum=0
