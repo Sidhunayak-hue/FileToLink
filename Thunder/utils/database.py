@@ -467,18 +467,21 @@ class Database:
         file_unique_id: str,
         *,
         ttl_seconds: int = 60
-    ) -> bool:
+    ) -> str | None:
+        """Acquire an expiring ingest lease and return its unguessable owner token."""
         now = datetime.datetime.now(datetime.UTC)
+        owner_token = secrets.token_urlsafe(24)
         claim_fields = {
             "created_at": now,
-            "expires_at": now + datetime.timedelta(seconds=ttl_seconds)
+            "expires_at": now + datetime.timedelta(seconds=ttl_seconds),
+            "owner_token": owner_token,
         }
         try:
             await self.file_ingest_locks_col.insert_one({
                 "_id": file_unique_id,
                 **claim_fields
             })
-            return True
+            return owner_token
         except DuplicateKeyError:
             try:
                 result = await self.file_ingest_locks_col.find_one_and_update(
@@ -494,7 +497,7 @@ class Database:
                     },
                     return_document=False
                 )
-                return bool(result)
+                return owner_token if result else None
             except Exception as e:
                 logger.error(f"Error updating ingest claim for {file_unique_id}: {e}", exc_info=True)
                 raise
@@ -502,10 +505,14 @@ class Database:
             logger.error(f"Error acquiring ingest claim for {file_unique_id}: {e}", exc_info=True)
             raise
 
-    async def release_file_ingest_claim(self, file_unique_id: str) -> bool:
+    async def release_file_ingest_claim(self, file_unique_id: str, owner_token: str) -> bool:
+        """Release only the lease still owned by this worker."""
         try:
-            await self.file_ingest_locks_col.delete_one({"_id": file_unique_id})
-            return True
+            result = await self.file_ingest_locks_col.delete_one({
+                "_id": file_unique_id,
+                "owner_token": owner_token,
+            })
+            return bool(result.deleted_count)
         except Exception as e:
             logger.error(f"Error releasing ingest claim for {file_unique_id}: {e}", exc_info=True)
             return False
