@@ -7,3 +7,4 @@ psutil
 python-dotenv
 uvloop>=0.23; sys_platform != "win32" and sys_platform != "cygwin"
 winloop>=0.8.4; sys_platform == "win32"
+speedtest-cli
