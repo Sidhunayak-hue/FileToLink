@@ -170,6 +170,7 @@ async def test_expired_sibling_cache_entry_is_not_reused(monkeypatch):
     expired = asyncio.get_running_loop().time() - canonical_files._CACHE_TTL_SECONDS - 1
     canonical_files._cache_by_unique_id[UID] = (expired, record)
     canonical_files._cache_by_hash[HASH] = (expired, record)
+    canonical_files._cache_by_message_id[77] = (expired, record)
 
     # BSON truncates to milliseconds and returns naive UTC.
     db_record = bson.decode(bson.encode(record))
