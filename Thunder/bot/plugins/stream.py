@@ -462,7 +462,12 @@ def _request_source(msg: Message) -> tuple[str, int] | None:
 
 
 async def _deliver_links(
-    bot: Client, msg: Message, links: dict[str, Any], notification_msg: Message | None
+    bot: Client,
+    msg: Message,
+    links: dict[str, Any],
+    notification_msg: Message | None,
+    *,
+    send_dm: bool = True,
 ) -> None:
     """Deliver links to the requester, editing the queue notice when possible."""
     if not notification_msg or not await safe_edit_message(
@@ -474,7 +479,7 @@ async def _deliver_links(
     ):
         await send_link(msg, links)
     chat = msg.chat
-    if chat is not None and chat.type != enums.ChatType.PRIVATE and msg.from_user:
+    if send_dm and chat is not None and chat.type != enums.ChatType.PRIVATE and msg.from_user:
         await send_dm_links(bot, msg.from_user.id, links, chat.title or "the chat")
 
 
@@ -503,8 +508,10 @@ async def process_single(
                 await safe_edit_message(status_msg, MSG_ERROR_PROCESSING_MEDIA)
             return None
         links, stored_msg, bin_message_id = stored
-        if deliver:
-            await _deliver_links(bot, msg, links, notification_msg)
+        if deliver and (notification_msg or not original_request_msg):
+            await _deliver_links(
+                bot, msg, links, notification_msg, send_dm=not original_request_msg
+            )
         source = _request_source(original_request_msg or msg)
         if source:
             run_in_background(send_channel_links(
