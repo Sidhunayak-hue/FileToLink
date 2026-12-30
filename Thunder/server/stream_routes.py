@@ -1,4 +1,5 @@
 """HTTP downloads, Range streaming, and player pages."""
+import asyncio
 import gzip
 from collections import OrderedDict
 import hashlib
@@ -135,6 +136,7 @@ CLIENT_REST_SECONDS = 60
 MAX_CLIENT_FAILOVER_ATTEMPTS = 3
 AFFINITY_LOAD_SLACK = 1
 MAX_AFFINITY_ENTRIES = 4096
+STREAM_CLIENT_STALL_TIMEOUT_SECONDS = 15
 client_rest_until: dict[int, float] = {}
 _file_affinity: OrderedDict[int, int] = OrderedDict()
 
@@ -417,6 +419,11 @@ class _ClientLease:
         self._active = False
         self._take()
 
+    @property
+    def current_streamer(self) -> ByteStreamer:
+        assert self.streamer is not None
+        return self.streamer
+
     def _take(self) -> None:
         client_id, streamer = select_optimal_client(
             excluded=self.tried, affinity_key=self.affinity_key
@@ -545,12 +552,16 @@ async def _serve_media_response(
     try:
         while bytes_sent < content_length:
             try:
-                chunk = await anext(stream)
+                chunk = await asyncio.wait_for(
+                    anext(stream), timeout=STREAM_CLIENT_STALL_TIMEOUT_SECONDS
+                )
             except StopAsyncIteration:
                 break
-            except (StreamThrottled, StreamRetryable, *RETRYABLE_STREAM_ERRORS) as stream_error:
+            except (TimeoutError, StreamThrottled, StreamRetryable, *RETRYABLE_STREAM_ERRORS) as stream_error:
                 # Before the first response byte, let _deliver_media retry normally.
                 if bytes_sent == 0:
+                    if isinstance(stream_error, TimeoutError):
+                        raise StreamRetryable(2, "Telegram stream stalled before the first chunk") from stream_error
                     raise
                 await _close_stream_safely(stream)
                 last_error = stream_error
@@ -564,12 +575,12 @@ async def _serve_media_response(
                         response.force_close()
                         raise last_error
 
-                    new_streamer = lease.streamer
-                    if new_streamer is None:
-                        response.force_close()
-                        raise last_error
+                    new_streamer = lease.current_streamer
                     try:
-                        new_target = await new_streamer.get_message(media_id, budget)
+                        new_target = await asyncio.wait_for(
+                            new_streamer.get_message(media_id, budget),
+                            timeout=STREAM_CLIENT_STALL_TIMEOUT_SECONDS,
+                        )
                         new_info = new_streamer.get_file_info_sync(new_target)
                         if (
                             _resolve_unique_id(new_info) != unique_id
@@ -578,8 +589,11 @@ async def _serve_media_response(
                             raise FileNotFound(
                                 f"Media identity changed while resuming message {media_id}"
                             )
-                    except (StreamThrottled, StreamRetryable, *RETRYABLE_STREAM_ERRORS) as retry_error:
-                        last_error = retry_error
+                    except (TimeoutError, StreamThrottled, StreamRetryable, *RETRYABLE_STREAM_ERRORS) as retry_error:
+                        last_error = (
+                            StreamRetryable(2, "Telegram message fetch timed out")
+                            if isinstance(retry_error, TimeoutError) else retry_error
+                        )
                         continue
                     except Exception:
                         response.force_close()
@@ -944,7 +958,7 @@ async def canonical_media_delivery(request: web.Request):
         lambda lease: _serve_media_response(
             request,
             file_info=record,
-            streamer=lease.streamer,
+            streamer=lease.current_streamer,
             lease=lease,
             media_ref=media_ref,
             unique_id=_resolve_unique_id(record),
@@ -956,9 +970,7 @@ async def canonical_media_delivery(request: web.Request):
 @routes.get(r"/{path:.+}", allow_head=True)
 async def media_delivery(request: web.Request):
     async def serve(lease: _ClientLease) -> web.StreamResponse:
-        streamer = lease.streamer
-        if streamer is None:
-            raise StreamRetryable(2, "No Telegram client is available")
+        streamer = lease.current_streamer
         budget = FloodBudget()
         target = await streamer.get_message(message_id, budget)
         file_info = streamer.get_file_info_sync(target)
