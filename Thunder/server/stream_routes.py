@@ -7,7 +7,6 @@ import re
 import secrets
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from contextlib import aclosing
 from pathlib import Path
 from typing import NamedTuple, cast
 from urllib.parse import quote, unquote
@@ -24,7 +23,7 @@ from Thunder.utils.canonical_files import (
     get_file_by_hash,
     get_or_create_canonical_file,
 )
-from Thunder.utils.custom_dl import CHUNK_SIZE, ByteStreamer
+from Thunder.utils.custom_dl import CHUNK_SIZE, RETRYABLE_STREAM_ERRORS, ByteStreamer
 from Thunder.utils.file_properties import fetch_message, get_media
 from Thunder.utils.flood_wait import FloodBudget
 from Thunder.utils.logger import logger
@@ -407,18 +406,72 @@ def _if_none_match_matches(request: web.Request, etag: str) -> bool:
     return False
 
 
+class _ClientLease:
+    """Own one request's stream slot and move it when a Telegram client fails."""
+
+    def __init__(self, affinity_key: int | None = None) -> None:
+        self.affinity_key = affinity_key
+        self.tried: set[int] = set()
+        self.client_id: int | None = None
+        self.streamer: ByteStreamer | None = None
+        self._active = False
+        self._take()
+
+    def _take(self) -> None:
+        client_id, streamer = select_optimal_client(
+            excluded=self.tried, affinity_key=self.affinity_key
+        )
+        self.client_id = client_id
+        self.streamer = streamer
+        self.tried.add(client_id)
+        work_loads[client_id] += 1
+        self._active = True
+
+    def switch(self) -> bool:
+        """Rest this client and acquire a different healthy client slot."""
+        if self.client_id is not None:
+            client_rest_until[self.client_id] = time.monotonic() + CLIENT_REST_SECONDS
+        self.release()
+        try:
+            self._take()
+        except web.HTTPServiceUnavailable:
+            return False
+        return True
+
+    def progressed(self) -> None:
+        """A delivered chunk proves this client works; allow it to be retried later."""
+        if self.client_id is not None:
+            self.tried = {self.client_id}
+
+    def release(self) -> None:
+        if self._active and self.client_id is not None and self.client_id in work_loads:
+            work_loads[self.client_id] = max(0, work_loads[self.client_id] - 1)
+        self._active = False
+
+
+async def _close_stream_safely(stream) -> None:
+    try:
+        await stream.aclose()
+    except Exception as e:
+        logger.debug(f"Media stream close failed: {type(e).__name__}")
+
+
 async def _serve_media_response(
     request: web.Request,
     *,
     file_info: dict,
     streamer: ByteStreamer,
+    lease: _ClientLease,
     media_ref: int | Message,
+    unique_id: str,
     budget: FloodBudget | None = None,
 ):
     file_size = int(file_info.get('file_size', 0) or 0)
     if file_size <= 0:
         raise FileNotFound("File size is reported as zero or unavailable.")
 
+    budget = budget or FloodBudget()
+    media_id = media_ref if isinstance(media_ref, int) else media_ref.id
     raw_mime_type = file_info.get("mime_type")
     mime_type = _normalize_mime_type(raw_mime_type)
     content_type = _response_content_type(raw_mime_type, mime_type)
@@ -441,7 +494,6 @@ async def _serve_media_response(
     range_header = "" if request.method == "HEAD" else request.headers.get("Range", "")
     if range_header:
         if_range_values = request.headers.getall("If-Range", ())
-        # If-Range requires a single strong validator; dates and weak tags do not match.
         if len(if_range_values) > 1 or (
             if_range_values and if_range_values[0].strip() != etag
         ):
@@ -483,18 +535,71 @@ async def _serve_media_response(
 
     bytes_sent = 0
     bytes_to_skip = start % CHUNK_SIZE
+    stream = streamer.stream_file(
+        media_ref,
+        offset=start,
+        limit=content_length,
+        budget=budget,
+    )
 
-    # Prepare only when the first payload bytes are ready so a throttled or
-    # missing Telegram source still surfaces as 503/404 instead of an aborted 200.
-    async with aclosing(
-        streamer.stream_file(
-            media_ref,
-            offset=start,
-            limit=content_length,
-            budget=budget,
-        )
-    ) as stream:
-        async for chunk in stream:
+    try:
+        while bytes_sent < content_length:
+            try:
+                chunk = await anext(stream)
+            except StopAsyncIteration:
+                break
+            except (StreamThrottled, StreamRetryable, *RETRYABLE_STREAM_ERRORS) as stream_error:
+                # Before the first response byte, let _deliver_media retry normally.
+                if bytes_sent == 0:
+                    raise
+                await _close_stream_safely(stream)
+                last_error = stream_error
+                while True:
+                    try:
+                        switched = lease.switch()
+                    except web.HTTPException:
+                        response.force_close()
+                        raise last_error
+                    if not switched:
+                        response.force_close()
+                        raise last_error
+
+                    new_streamer = lease.streamer
+                    if new_streamer is None:
+                        response.force_close()
+                        raise last_error
+                    try:
+                        new_target = await new_streamer.get_message(media_id, budget)
+                        new_info = new_streamer.get_file_info_sync(new_target)
+                        if (
+                            _resolve_unique_id(new_info) != unique_id
+                            or int(new_info.get("file_size", 0) or 0) != file_size
+                        ):
+                            raise FileNotFound(
+                                f"Media identity changed while resuming message {media_id}"
+                            )
+                    except (StreamThrottled, StreamRetryable, *RETRYABLE_STREAM_ERRORS) as retry_error:
+                        last_error = retry_error
+                        continue
+                    except Exception:
+                        response.force_close()
+                        raise
+
+                    streamer = new_streamer
+                    stream = streamer.stream_file(
+                        new_target,
+                        offset=start + bytes_sent,
+                        limit=content_length - bytes_sent,
+                        budget=budget,
+                    )
+                    bytes_to_skip = (start + bytes_sent) % CHUNK_SIZE
+                    logger.warning(
+                        f"Resuming message {media_id} on Telegram client {lease.client_id} "
+                        f"after {bytes_sent} bytes"
+                    )
+                    break
+                continue
+
             if bytes_to_skip > 0:
                 if len(chunk) <= bytes_to_skip:
                     bytes_to_skip -= len(chunk)
@@ -509,23 +614,23 @@ async def _serve_media_response(
             if chunk:
                 if not request.get(HEADERS_SENT_KEY):
                     await response.prepare(request)
-                    # After prepare(), an HTTPException wedges the connection instead of aborting it.
                     request[HEADERS_SENT_KEY] = True
                 await response.write(chunk)
                 bytes_sent += len(chunk)
+                lease.progressed()
+                budget.reset()
 
-            if bytes_sent >= content_length:
-                break
+    finally:
+        await _close_stream_safely(stream)
 
     if bytes_sent < content_length:
-        media_label = media_ref.id if isinstance(media_ref, Message) else media_ref
         if not request.get(HEADERS_SENT_KEY):
             raise RuntimeError(
-                f"Stream ended before any bytes were sent for media {media_label}"
+                f"Stream ended before any bytes were sent for media {media_id}"
             )
         logger.warning(
             f"Short transfer: sent {bytes_sent} of {content_length} promised "
-            f"bytes for media {media_label}; aborting the connection"
+            f"bytes for media {media_id}; aborting the connection"
         )
         response.force_close()
         raise ConnectionResetError(
@@ -749,71 +854,68 @@ async def media_preview(request: web.Request):
 async def _deliver_media(
     request: web.Request,
     label: str,
-    serve: Callable[[ByteStreamer], Awaitable[web.StreamResponse]],
+    serve: Callable[[_ClientLease], Awaitable[web.StreamResponse]],
     *,
     affinity_key: int | None = None,
 ) -> web.StreamResponse:
-    tried: set[int] = set()
+    lease = _ClientLease(affinity_key)
     last_retryable: StreamRetryable | None = None
     max_attempts = min(MAX_CLIENT_FAILOVER_ATTEMPTS, len(work_loads))
 
-    for _attempt in range(max_attempts):
-        try:
-            client_id, streamer = select_optimal_client(excluded=tried, affinity_key=affinity_key)
-        except web.HTTPServiceUnavailable:
-            if last_retryable is not None:
-                break
-            raise
+    try:
+        for attempt in range(max_attempts):
+            try:
+                return await serve(lease)
+            except (StreamThrottled, StreamRetryable) as e:
+                if request.get(HEADERS_SENT_KEY):
+                    logger.debug(
+                        f"{label} stream failed after headers sent on client {lease.client_id}: {e}"
+                    )
+                    raise
+                last_retryable = e
+                logger.warning(
+                    f"{label} stream setup failed on Telegram client {lease.client_id}; "
+                    f"trying another client ({attempt + 1}/{max_attempts}): {e}"
+                )
+                if attempt + 1 >= max_attempts or not lease.switch():
+                    break
+            except (InvalidHash, FileNotFound) as e:
+                if request.get(HEADERS_SENT_KEY):
+                    logger.debug(
+                        f"{label} stream raised {type(e).__name__} after headers sent: {e}"
+                    )
+                    raise
+                logger.debug(f"{label} client error: {type(e).__name__} - {e}", exc_info=True)
+                raise web.HTTPNotFound(text="Resource not found", headers=CORS_HEADERS) from e
+            except web.HTTPException:
+                if request.get(HEADERS_SENT_KEY):
+                    raise
+                raise
+            except Exception as e:
+                if request.get(HEADERS_SENT_KEY):
+                    logger.debug(
+                        f"{label} stream failed after headers sent: {type(e).__name__} - {e}"
+                    )
+                    raise
+                error_id = secrets.token_hex(6)
+                logger.error(f"{label} stream error {error_id}: {e}", exc_info=True)
+                raise web.HTTPInternalServerError(
+                    text=f"Server error during streaming: {error_id}",
+                    headers=CORS_HEADERS) from e
 
-        tried.add(client_id)
-        work_loads[client_id] += 1
-        try:
-            return await serve(streamer)
-        except (StreamThrottled, StreamRetryable) as e:
-            if request.get(HEADERS_SENT_KEY):
-                logger.debug(f"{label} stream failed after headers sent on client {client_id}: {e}")
-                raise
-            client_rest_until[client_id] = time.monotonic() + CLIENT_REST_SECONDS
-            last_retryable = e
-            logger.warning(
-                f"{label} stream setup failed on Telegram client {client_id}; "
-                f"trying another client ({len(tried)}/{max_attempts}): {e}"
-            )
-            continue
-        except (InvalidHash, FileNotFound) as e:
-            if request.get(HEADERS_SENT_KEY):
-                logger.debug(f"{label} stream raised {type(e).__name__} after headers sent: {e}")
-                raise
-            logger.debug(f"{label} client error: {type(e).__name__} - {e}", exc_info=True)
-            raise web.HTTPNotFound(text="Resource not found", headers=CORS_HEADERS) from e
-        except web.HTTPException:
-            if request.get(HEADERS_SENT_KEY):
-                raise
-            raise
-        except Exception as e:
-            if request.get(HEADERS_SENT_KEY):
-                logger.debug(f"{label} stream failed after headers sent: {type(e).__name__} - {e}")
-                raise
-            error_id = secrets.token_hex(6)
-            logger.error(f"{label} stream error {error_id}: {e}", exc_info=True)
-            raise web.HTTPInternalServerError(
-                text=f"Server error during streaming: {error_id}",
-                headers=CORS_HEADERS) from e
-        finally:
-            if client_id in work_loads:
-                work_loads[client_id] = max(0, work_loads[client_id] - 1)
+        if last_retryable is not None:
+            if isinstance(last_retryable, StreamThrottled):
+                message = "Telegram is throttling this file; retry shortly."
+            else:
+                message = "Telegram could not prepare this file; retry shortly."
+            raise _retryable(last_retryable, message) from last_retryable
 
-    if last_retryable is not None:
-        if isinstance(last_retryable, StreamThrottled):
-            message = "Telegram is throttling this file; retry shortly."
-        else:
-            message = "Telegram could not prepare this file; retry shortly."
-        raise _retryable(last_retryable, message) from last_retryable
-
-    raise web.HTTPServiceUnavailable(
-        text="No healthy Telegram clients are currently available. Please retry shortly.",
-        headers={**CORS_HEADERS, "Retry-After": str(OVERLOAD_RETRY_AFTER_SECONDS)},
-    )
+        raise web.HTTPServiceUnavailable(
+            text="No healthy Telegram clients are currently available. Please retry shortly.",
+            headers={**CORS_HEADERS, "Retry-After": str(OVERLOAD_RETRY_AFTER_SECONDS)},
+        )
+    finally:
+        lease.release()
 
 
 @routes.get(r"/f/{secure_hash}/{name:.+}", allow_head=True)
@@ -839,11 +941,13 @@ async def canonical_media_delivery(request: web.Request):
     return await _deliver_media(
         request,
         "canonical",
-        lambda streamer: _serve_media_response(
+        lambda lease: _serve_media_response(
             request,
             file_info=record,
-            streamer=streamer,
+            streamer=lease.streamer,
+            lease=lease,
             media_ref=media_ref,
+            unique_id=_resolve_unique_id(record),
         ),
         affinity_key=media_ref,
     )
@@ -851,7 +955,10 @@ async def canonical_media_delivery(request: web.Request):
 
 @routes.get(r"/{path:.+}", allow_head=True)
 async def media_delivery(request: web.Request):
-    async def serve(streamer: ByteStreamer) -> web.StreamResponse:
+    async def serve(lease: _ClientLease) -> web.StreamResponse:
+        streamer = lease.streamer
+        if streamer is None:
+            raise StreamRetryable(2, "No Telegram client is available")
         budget = FloodBudget()
         target = await streamer.get_message(message_id, budget)
         file_info = streamer.get_file_info_sync(target)
@@ -863,7 +970,9 @@ async def media_delivery(request: web.Request):
             request,
             file_info=file_info,
             streamer=streamer,
+            lease=lease,
             media_ref=target,
+            unique_id=unique_id,
             budget=budget,
         )
 
