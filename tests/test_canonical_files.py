@@ -37,6 +37,7 @@ def clean_canonical_cache():
     def clear():
         canonical_files._cache_by_unique_id.clear()
         canonical_files._cache_by_hash.clear()
+        canonical_files._cache_by_message_id.clear()
 
     clear()
     yield
@@ -154,7 +155,7 @@ async def test_expired_sibling_cache_entry_is_not_reused(monkeypatch):
     record = make_record(
         updated_at=datetime.datetime(2026, 1, 1, 0, 0, 0, 500999, tzinfo=datetime.UTC))
     canonical_files._remember(record)
-    expired = time.monotonic() - 1
+    expired = time.monotonic() - canonical_files._CACHE_TTL_SECONDS - 1
     canonical_files._cache_by_unique_id[UID] = (expired, record)
     canonical_files._cache_by_hash[HASH] = (expired, record)
 
@@ -194,7 +195,7 @@ async def test_equal_timestamp_same_record_repopulates_evicted_sibling_cache(mon
     canonical_files._cache_by_hash.pop(HASH)
     calls = []
 
-    async def fake_get_by_hash(public_hash):
+    async def fake_get_by_hash(public_hash, **_kwargs):
         calls.append(public_hash)
         return bson.decode(bson.encode(record))
 
@@ -273,6 +274,11 @@ async def test_transient_validation_error_preserves_cached_record_without_recopy
         raise AssertionError("must not re-copy when canonical validation is unconfirmed")
 
     monkeypatch.setattr(canonical_files, "fetch_message", failing_fetch)
+
+    async def get_existing(_uid, **_kwargs):
+        return record
+
+    monkeypatch.setattr(canonical_files.db, "get_file_by_unique_id", get_existing)
     source = cast(Message, make_media_message(10))
 
     assert await canonical_files.get_or_create_canonical_file(source, forbid_copy) == (None, None, True)
@@ -344,7 +350,7 @@ async def test_duplicate_key_deletes_stored_message_when_competing_record_confir
         return None if lookups <= 2 else competing
 
     async def acquire(_uid, ttl_seconds):
-        return True, "token-1"
+        return "token-1"
 
     async def renew(_uid, _token, ttl_seconds):
         return True
