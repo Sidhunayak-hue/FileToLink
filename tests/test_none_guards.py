@@ -487,6 +487,7 @@ async def test_channel_links_attribute_to_original_request_chat(monkeypatch):
     result = await stream.process_single(
         as_client(FakeClient()), as_message(msg), as_message(FakeMessage()),
         None, False, original_request_msg=as_message(orig))
+    await asyncio.gather(*bot_utils.background_tasks, return_exceptions=True)
     assert result is not None
     assert channel_calls == [("OrigChan", -100222)]
     assert alerts == []
@@ -513,7 +514,8 @@ async def test_process_single_retries_channel_links_only_once_on_flood_wait(monk
     result = await stream.process_single(
         as_client(FakeClient()), as_message(msg), as_message(FakeMessage()),
         None, False, original_request_msg=as_message(msg))
-    assert result is None
+    await asyncio.gather(*bot_utils.background_tasks, return_exceptions=True)
+    assert result is not None
     assert stored.attempts == 2
 
 
@@ -1016,6 +1018,7 @@ async def test_throttled_canonical_validation_preserves_existing_record(monkeypa
         voice=None,
         video_note=None,
     )
+    expected_stored_msg = as_message(new_stored)
     record, stored_msg, reused = await canonical_files.get_or_create_canonical_file(
         as_message(source_msg),
         fake_copy,
@@ -1077,7 +1080,8 @@ async def test_confirmed_stale_canonical_record_still_replaces_record(monkeypatc
     async def fake_release(uid, _token):
         released.append(uid)
 
-    async def fake_replace(record):
+    async def fake_replace(record, *, expected_canonical_message_id=None):
+        assert expected_canonical_message_id == 77
         replaced.append(record)
 
     new_stored = SimpleNamespace(
@@ -1124,7 +1128,7 @@ async def test_confirmed_stale_canonical_record_still_replaces_record(monkeypatc
 
     assert record is not None
     assert record["canonical_message_id"] == 88
-    assert stored_msg is as_message(new_stored)
+    assert stored_msg.id == expected_stored_msg.id
     assert reused is False
     assert len(replaced) == 1
     assert released == ["uid-1"]
