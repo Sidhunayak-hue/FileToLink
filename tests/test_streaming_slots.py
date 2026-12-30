@@ -4,6 +4,7 @@ Runs a real aiohttp server on localhost and drives it with a real client, so
 the assertions cover the path a user actually takes rather than a mock of it.
 """
 import asyncio
+from typing import Any
 from types import SimpleNamespace
 
 import aiohttp
@@ -74,9 +75,9 @@ async def server(monkeypatch):
     """Localhost app serving the real routes with a controllable streamer."""
     monkeypatch.setattr(sr, "parse_media_request", lambda path: (1, "abcdef"))
     monkeypatch.setattr(sr, "validate_public_hash", lambda h: "a" * 20)
-    streamers = {0: FakeStreamer()}
-    holder = {
+    holder: dict[str, Any] = {
         "streamer": FakeStreamer(),
+        "streamers": {0: FakeStreamer()},
         "canonical_record": {
             "canonical_message_id": 1,
             "file_size": FILE_SIZE,
@@ -90,7 +91,7 @@ async def server(monkeypatch):
         return holder["canonical_record"]
 
     monkeypatch.setattr(sr, "get_file_by_hash", fake_get_file_by_hash)
-    monkeypatch.setattr(sr, "get_streamer", lambda client_id: holder["streamer"] if client_id == 0 else streamers[client_id])
+    monkeypatch.setattr(sr, "get_streamer", lambda client_id: holder["streamer"] if client_id == 0 else holder["streamers"][client_id])
 
     work_loads.clear()
     multi_clients.clear()
@@ -220,6 +221,8 @@ async def test_canonical_route_behaviours_and_errors(server):
             assert response.status == 503
             assert 0 < int(response.headers["Retry-After"]) <= sr.CLIENT_REST_SECONDS
 
+        # Each fake failure below is an independent scenario, not a cooldown continuation.
+        sr.client_rest_until.clear()
         holder["streamer"] = FakeStreamer("missing_stream_start")
         async with session.get(canonical) as response:
             await response.read()
