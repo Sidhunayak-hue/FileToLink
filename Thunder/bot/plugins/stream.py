@@ -418,6 +418,14 @@ async def process_single(
                 await safe_delete_message(status_msg)
             return None
         canonical_record, stored_msg, reused_existing = await get_or_create_canonical_file(file_msg, fwd_media)
+        if reused_existing and canonical_record is None and stored_msg is None:
+            logger.warning(
+                f"Deferring link generation for {file_msg.id}: canonical record could not be confirmed"
+            )
+            deferred_msg = notification_msg or status_msg
+            if deferred_msg:
+                await safe_edit_message(deferred_msg, MSG_ERROR_PROCESSING_MEDIA)
+            return None
         if reused_existing and stored_msg:
             await safe_delete_message(stored_msg)
             stored_msg = None
