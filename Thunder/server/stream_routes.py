@@ -1,12 +1,12 @@
 """HTTP downloads, Range streaming, and player pages."""
 import asyncio
 import gzip
-from collections import OrderedDict
 import hashlib
 import hmac
 import re
 import secrets
 import time
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import NamedTuple, cast
