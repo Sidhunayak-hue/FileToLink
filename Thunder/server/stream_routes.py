@@ -564,6 +564,7 @@ async def _serve_media_response(
     )
     streams_to_close = [stream]
 
+    midstream_recoveries = 0
     try:
         while bytes_sent < content_length:
             try:
@@ -580,7 +581,7 @@ async def _serve_media_response(
                     raise
                 await _close_stream_safely(stream)
                 last_error = stream_error
-                for _recovery_attempt in range(MAX_MIDSTREAM_RECOVERIES):
+                for _recovery_attempt in range(midstream_recoveries, MAX_MIDSTREAM_RECOVERIES):
                     try:
                         switched = lease.switch()
                     except web.HTTPException as switch_error:
@@ -590,6 +591,7 @@ async def _serve_media_response(
                         response.force_close()
                         raise last_error from None
 
+                    midstream_recoveries += 1
                     new_streamer = lease.current_streamer
                     try:
                         new_target = await asyncio.wait_for(
