@@ -2,6 +2,7 @@
 
 import asyncio
 from types import SimpleNamespace
+from typing import Any, cast
 
 from Thunder.utils.database import Database, TTLCache
 
@@ -24,9 +25,9 @@ class FakeCollection:
 
 def make_db():
     db = Database.__new__(Database)
-    db.col = FakeCollection({"_id": 1})
-    db.banned_users_col = FakeCollection(None)
-    db.banned_channels_col = FakeCollection(None)
+    db.col = cast(Any, FakeCollection({"_id": 1}))
+    db.banned_users_col = cast(Any, FakeCollection(None))
+    db.banned_channels_col = cast(Any, FakeCollection(None))
     db._known_users = TTLCache(60, 100)
     db._known_users_generation = 0
     db._ban_cache = TTLCache(60, 100)
