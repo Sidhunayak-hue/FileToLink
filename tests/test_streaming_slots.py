@@ -90,7 +90,7 @@ async def server(monkeypatch):
         return holder["canonical_record"]
 
     monkeypatch.setattr(sr, "get_file_by_hash", fake_get_file_by_hash)
-    monkeypatch.setattr(sr, "get_streamer", lambda client_id: holder["streamers"][client_id])
+    monkeypatch.setattr(sr, "get_streamer", lambda client_id: holder["streamer"] if client_id == 0 else holder["streamers"][client_id])
 
     work_loads.clear()
     multi_clients.clear()
@@ -325,7 +325,8 @@ async def test_pre_payload_failure_fails_over_to_another_telegram_client(server)
     base, holder = server
     first = FakeStreamer("stale_stream_start")
     second = FakeStreamer("ok")
-    holder["streamers"] = {0: first, 1: second}
+    holder["streamer"] = first
+    holder["streamers"] = {1: second}
     multi_clients[1] = object()
     work_loads[1] = 0
     holder["streamer"] = first
@@ -348,7 +349,8 @@ async def test_failover_does_not_retry_after_response_headers(server):
     base, holder = server
     first = FakeStreamer("throttled_mid")
     second = FakeStreamer("ok")
-    holder["streamers"] = {0: first, 1: second}
+    holder["streamer"] = first
+    holder["streamers"] = {1: second}
     multi_clients[1] = object()
     work_loads[1] = 0
 
