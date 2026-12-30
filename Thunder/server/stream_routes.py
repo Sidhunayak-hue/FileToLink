@@ -53,7 +53,7 @@ async def integration_stream_link(request: web.Request):
     except (ValueError, TypeError, KeyError):
         raise web.HTTPBadRequest(
             text="source_chat_id and source_message_id are required"
-        ) from None
+        ) from None from None
 
     # Fetch original message using Thunder's Telegram bot
     try:
