@@ -52,7 +52,7 @@ class Database:
         self.restart_message_col: AsyncCollection = self.db.restart_message
         self.files_col: AsyncCollection = self.db.files
         self.file_ingest_locks_col: AsyncCollection = self.db.file_ingest_locks
-        self._ban_cache: TTLCache[int, dict[str, Any] | None] = TTLCache(
+        self._ban_cache: TTLCache[tuple[str, int], dict[str, Any] | None] = TTLCache(
             BAN_CACHE_TTL_SECONDS, BAN_CACHE_MAX_ITEMS
         )
         self._ban_generation = 0
@@ -65,20 +65,21 @@ class Database:
         if generation == self._known_users_generation:
             self._known_users.set(user_id, True)
 
-    def invalidate_ban_cache(self, target_id: int) -> None:
+    def invalidate_ban_cache(self, field: str, target_id: int) -> None:
         self._ban_generation += 1
-        self._ban_cache.pop(target_id)
+        self._ban_cache.pop((field, target_id))
 
     async def _find_ban(
         self, collection: AsyncCollection, field: str, target_id: int
     ) -> dict[str, Any] | None:
-        cached = self._ban_cache.get(target_id, MISSING)
+        cache_key = (field, target_id)
+        cached = self._ban_cache.get(cache_key, MISSING)
         if cached is not MISSING:
             return cached
         generation = self._ban_generation
         record = await collection.find_one({field: target_id})
         if generation == self._ban_generation:
-            self._ban_cache.set(target_id, record)
+            self._ban_cache.set(cache_key, record)
         return record
 
     async def _deduplicate_users(self) -> None:
@@ -262,7 +263,7 @@ class Database:
                     upsert=True
                 )
             finally:
-                self.invalidate_ban_cache(user_id)
+                self.invalidate_ban_cache("user_id", user_id)
             logger.debug(f"Added/Updated banned user {user_id}. Reason: {reason}")
         except Exception as e:
             logger.error(f"Error in add_banned_user for user {user_id}: {e}", exc_info=True)
@@ -273,7 +274,7 @@ class Database:
             try:
                 result = await self.banned_users_col.delete_one({"user_id": user_id})
             finally:
-                self.invalidate_ban_cache(user_id)
+                self.invalidate_ban_cache("user_id", user_id)
             if result.deleted_count > 0:
                 logger.debug(f"Removed banned user {user_id}.")
                 return True
@@ -303,7 +304,7 @@ class Database:
                     upsert=True
                 )
             finally:
-                self.invalidate_ban_cache(channel_id)
+                self.invalidate_ban_cache("channel_id", channel_id)
             logger.debug(f"Added/Updated banned channel {channel_id}. Reason: {reason}")
         except Exception as e:
             logger.error(f"Error in add_banned_channel for channel {channel_id}: {e}", exc_info=True)
@@ -314,7 +315,7 @@ class Database:
             try:
                 result = await self.banned_channels_col.delete_one({"channel_id": channel_id})
             finally:
-                self.invalidate_ban_cache(channel_id)
+                self.invalidate_ban_cache("channel_id", channel_id)
             if result.deleted_count > 0:
                 logger.debug(f"Removed banned channel {channel_id}.")
                 return True
