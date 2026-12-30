@@ -52,6 +52,7 @@ class FakeMessage:
         self.replies = []
         self.photo_replies = []
         self.deleted = False
+        self.document: object | None = None
 
     async def reply_text(self, text=None, **kwargs):
         self.replies.append(text)
