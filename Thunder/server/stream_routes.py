@@ -33,15 +33,17 @@ from Thunder.server.exceptions import (
 )
 from Thunder.utils.bot_utils import (
     FALLBACK_HASH_LENGTH,
+    gen_canonical_links,
     build_fallback_tag,
     build_media_paths,
 )
 from Thunder.utils.canonical_files import (
     PUBLIC_HASH_LENGTH,
     get_file_by_hash,
+    get_or_create_canonical_file,
 )
 from Thunder.utils.custom_dl import CHUNK_SIZE, RETRYABLE_STREAM_ERRORS, ByteStreamer
-from Thunder.utils.file_properties import default_media_name, normalize_mime_type
+from Thunder.utils.file_properties import default_media_name, get_media, normalize_mime_type
 from Thunder.utils.flood_wait import (
     FLOOD_WAIT_ERRORS,
     Deadline,
@@ -55,6 +57,68 @@ from Thunder.utils.ttl_cache import TTLCache
 from Thunder.vars import Var
 
 routes = web.RouteTableDef()
+
+@routes.post("/api/v1/stream-link")
+async def integration_stream_link(request: web.Request):
+    """Create or reuse a canonical media link for the ThunderF2L integration."""
+    api_key = Var.INTEGRATION_API_KEY
+    if not api_key:
+        raise web.HTTPServiceUnavailable(text="Integration API is not configured")
+
+    if not hmac.compare_digest(request.headers.get("X-API-Key", ""), api_key):
+        raise web.HTTPUnauthorized(text="Invalid API key")
+
+    try:
+        data = await request.json()
+        source_chat_id = int(data["source_chat_id"])
+        source_message_id = int(data["source_message_id"])
+    except (ValueError, TypeError, KeyError):
+        raise web.HTTPBadRequest(
+            text="source_chat_id and source_message_id are required"
+        ) from None
+
+    try:
+        source_message = await StreamBot.get_messages(source_chat_id, source_message_id)
+        if (
+            not source_message
+            or getattr(source_message, "empty", False)
+            or not get_media(source_message)
+        ):
+            raise web.HTTPNotFound(text="Media message not found")
+
+        async def copy_to_bin(message: Message) -> Message | None:
+            return await message.copy(chat_id=Var.BIN_CHANNEL)
+
+        record, _stored_message, reused = await get_or_create_canonical_file(
+            source_message, copy_to_bin
+        )
+        if not record:
+            raise web.HTTPServiceUnavailable(
+                text="Could not confirm a canonical streaming file. Please retry."
+            )
+
+        links = await gen_canonical_links(
+            file_name=record["file_name"],
+            file_size=record["file_size"],
+            public_hash=record["public_hash"],
+            shortener=False,
+        )
+        return web.json_response({
+            "success": True,
+            "stream_link": links["stream_link"],
+            "file_name": links["media_name"],
+            "file_size": links["media_size"],
+            "reused": reused,
+        })
+    except web.HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("Integration stream-link request failed", exc_info=True)
+        raise web.HTTPInternalServerError(
+            text="Unable to generate streaming link"
+        ) from exc
+
+
 
 MAX_CONCURRENT_PER_CLIENT = 8
 OVERLOAD_RETRY_AFTER_SECONDS = 2
