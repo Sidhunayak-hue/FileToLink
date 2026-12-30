@@ -128,6 +128,11 @@ async def cleanup_clients():
 
 
 async def initialize_clients(report=None):
+    # A rebuilt pool must not inherit file affinity or streamers from old clients.
+    stream_routes = sys.modules.get("Thunder.server.stream_routes")
+    reset_selection_state = getattr(stream_routes, "reset_selection_state", None)
+    if callable(reset_selection_state):
+        reset_selection_state()
     print("╠══════════════════ INITIALIZING CLIENTS ═══════════════════╣")
     multi_clients[0] = StreamBot
     work_loads.setdefault(0, 0)
