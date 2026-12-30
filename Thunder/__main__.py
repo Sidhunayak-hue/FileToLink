@@ -30,7 +30,12 @@ from pyrogram.errors import MessageNotModified
 from Thunder import __version__
 
 # Import ConfigError before the package can raise it.
-from Thunder.utils.config_values import ConfigError, render_config_error, resolve_config_file
+from Thunder.utils.config_values import ConfigError, load_config_env, render_config_error, resolve_config_file
+
+load_config_env()
+from Thunder.utils.tuning import apply_auto_read_ahead
+
+apply_auto_read_ahead()
 
 try:
     from Thunder.bot import StreamBot, multi_clients, work_loads
