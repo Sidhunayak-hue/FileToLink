@@ -69,7 +69,7 @@ async def test_midstream_failure_resumes_on_another_client_without_duplicate_byt
     await client.start_server()
     try:
         response = await client.get("/1")
-        body = await response.read()
+        body = await asyncio.wait_for(response.read(), timeout=5)
 
         assert response.status == 200
         assert len(body) == FILE_SIZE
