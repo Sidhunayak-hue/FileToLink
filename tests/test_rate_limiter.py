@@ -172,10 +172,12 @@ class TestQueueing:
         async def work():
             pass
 
-        for _ in range(limiter.max_queue_size):
-            await limiter.add_to_queue(work, NON_OWNER_ID)
+        # Use distinct users so this test reaches the global cap rather than
+        # the per-user cap introduced by the queue-fairness upgrade.
+        for index in range(limiter.max_queue_size):
+            await limiter.add_to_queue(work, NON_OWNER_ID + index)
         with pytest.raises(QueueFullError):
-            await limiter.add_to_queue(work, NON_OWNER_ID)
+            await limiter.add_to_queue(work, NON_OWNER_ID + limiter.max_queue_size)
 
     async def test_shutdown_clears_queues(self, limiter, monkeypatch):
         async def fake_find_one(query):
