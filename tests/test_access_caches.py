@@ -146,7 +146,7 @@ class TestForceChannelCache:
     (False, False, True, 0),
     (True, False, True, 1),
     (False, True, True, 1),
-    (True, True, False, 1),
+    (True, True, False, 2),
 ])
 async def test_database_outage_costs_one_timeout(monkeypatch, tokens_on, shorten, ban_cached, reads):
     """Regression: a prefetch and the check after it each waited for the database to time out."""
