@@ -495,8 +495,12 @@ async def test_executor_does_not_replay_batch_when_final_status_edit_floods(limi
     async def fake_process_single(*_args, **_kwargs):
         return {"online_link": "https://example.invalid/file"}
 
+    async def fake_fetch_messages(bot, chat_id, message_ids, **_kwargs):
+        return await bot.get_messages(chat_id, message_ids)
+
     real_sleep = asyncio.sleep
     monkeypatch.setattr(stream, "process_single", fake_process_single)
+    monkeypatch.setattr(stream, "fetch_messages", fake_fetch_messages)
     monkeypatch.setattr(flood_wait.asyncio, "sleep", fake_sleep)
 
     msg = BatchMessage()
