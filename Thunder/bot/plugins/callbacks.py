@@ -114,7 +114,7 @@ async def force_join_retry_callback(client: Client, callback_query: CallbackQuer
             if message.from_user is not None:
                 await log_newusr(bot, message.from_user.id, message.from_user.first_name or "")
             status_msg = await with_flood_retry(
-                lambda: message.reply_text(MSG_PROCESSING_FILE, quote=True)
+                lambda: message.reply_text(MSG_PROCESSING_FILE, reply_to_message_id=message.id)
             )
             await process_single(
                 bot,
