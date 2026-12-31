@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import NamedTuple, cast
 from urllib.parse import quote, unquote
 
-from aiohttp import web
+from aiohttp import ClientConnectionError, web
 from pyrogram.types import Message
 
 from Thunder import StartTime, __version__
@@ -923,6 +923,11 @@ async def _deliver_media(
                     raise
                 logger.debug(f"{label} client error: {type(e).__name__} - {e}", exc_info=True)
                 raise web.HTTPNotFound(text="Resource not found", headers=CORS_HEADERS) from e
+            except ClientConnectionError as e:
+                # A viewer can close the socket while response headers are being sent.
+                # This is not a Telegram failure and must not trigger client failover.
+                logger.debug(f"{label} viewer disconnected before response: {type(e).__name__}")
+                return web.Response(status=499)
             except web.HTTPException:
                 if request.get(HEADERS_SENT_KEY):
                     raise
