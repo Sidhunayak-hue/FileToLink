@@ -1,5 +1,7 @@
 """Viewer disconnects should not be reported as Telegram stream failures."""
 
+from aiohttp.test_utils import make_mocked_request
+
 from Thunder.bot import multi_clients, work_loads
 from Thunder.server import stream_routes as sr
 
@@ -18,7 +20,7 @@ async def test_viewer_disconnect_before_headers_is_not_logged_as_stream_failure(
     async def disconnected(_lease):
         raise ClientConnectionResetError("Cannot write to closing transport")
 
-    request = {}
+    request = make_mocked_request("GET", "/")
     try:
         with caplog.at_level("ERROR", logger=sr.logger.name):
             response = await sr._deliver_media(request, "canonical", disconnected)
