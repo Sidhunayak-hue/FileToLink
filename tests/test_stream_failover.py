@@ -133,3 +133,41 @@ async def test_midstream_recovery_is_bounded_when_all_clients_fail(monkeypatch):
         work_loads.clear()
         sr.reset_selection_state()
 
+async def test_chunk_fetch_can_outlive_message_lookup_timeout(monkeypatch):
+    """The route must not cancel ByteStreamer's longer chunk recovery window."""
+    monkeypatch.setattr(sr.Var, "MAX_CONCURRENT_STREAMS_TOTAL", 0)
+    monkeypatch.setattr(sr, "parse_media_request", lambda _path: (1, "abcdef"))
+    monkeypatch.setattr(sr, "STREAM_CLIENT_STALL_TIMEOUT_SECONDS", 0.01)
+
+    class DelayedFirstChunkStreamer(FakeStreamer):
+        async def stream_file(self, media_ref, offset=0, limit=0, budget=None):
+            await asyncio.sleep(0.03)
+            async for chunk in super().stream_file(media_ref, offset, limit, budget):
+                yield chunk
+
+    streamer = DelayedFirstChunkStreamer()
+    monkeypatch.setattr(sr, "get_streamer", lambda _client_id: streamer)
+
+    multi_clients.clear()
+    work_loads.clear()
+    sr.reset_selection_state()
+    multi_clients.update({0: object()})
+    work_loads.update({0: 0})
+
+    app = web.Application()
+    app.add_routes(sr.routes)
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    try:
+        response = await client.get("/1")
+        body = await asyncio.wait_for(response.read(), timeout=3)
+
+        assert response.status == 200
+        assert len(body) == FILE_SIZE
+        assert streamer.closed is True
+        assert work_loads == {0: 0}
+    finally:
+        await client.close()
+        multi_clients.clear()
+        work_loads.clear()
+        sr.reset_selection_state()
