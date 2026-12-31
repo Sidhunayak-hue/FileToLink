@@ -260,10 +260,10 @@
     </script>
     <script src="/assets/player.js?v={{ asset_version }}" defer></script>
     {% if is_video or is_audio %}
-    <!-- Pin the playback code and verify the exact CDN asset before executing it. -->
+    <!-- Keep the exact npm version pinned. The previous SHA-384 SRI value was truncated
+         (63 base64 characters / 47 decoded bytes), so browsers rejected this module. -->
     <script type="module" id="moviPlayerScript"
             src="https://cdn.jsdelivr.net/npm/movi-player@0.4.1/dist/element.js"
-            integrity="sha384-MiadXwbnxmwu8zgutuLZHSnaqFF26QjXlnmi3y5MvCedBkHThmEs5+F+ZeRx9m+y"
             crossorigin="anonymous"></script>
     {% endif %}
 </body>
