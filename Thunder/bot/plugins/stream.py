@@ -276,7 +276,9 @@ async def link_handler(bot: Client, msg: Message, **kwargs):
                 await reply_user_err(message, MSG_ERROR_INVALID_NUMBER)
                 return
 
-        status_msg = await with_flood_retry(lambda: message.reply_text(MSG_PROCESSING_REQUEST, reply_to_message_id=message.id))
+        status_msg = await with_flood_retry(
+            lambda: message.reply_text(MSG_PROCESSING_REQUEST, reply_to_message_id=message.id)
+        )
         shortener_val = handler_kwargs.get('shortener', shortener_val)
         if num_files == 1:
             await process_single(
@@ -325,7 +327,9 @@ async def private_receive_handler(bot: Client, msg: Message, **kwargs):
         notification_msg = handler_kwargs.get('notification_msg')
 
         await log_newusr(client, message.from_user.id, message.from_user.first_name or "")
-        status_msg = await with_flood_retry(lambda: message.reply_text(MSG_PROCESSING_FILE, reply_to_message_id=message.id))
+        status_msg = await with_flood_retry(
+            lambda: message.reply_text(MSG_PROCESSING_FILE, reply_to_message_id=message.id)
+        )
         await process_single(client, message, message, status_msg, shortener_val, notification_msg=notification_msg)
 
     await handle_rate_limited_request(bot, msg, _actual_private_receive_handler, **kwargs)
