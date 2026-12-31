@@ -1,12 +1,10 @@
 """Viewer disconnects should not be reported as Telegram stream failures."""
 
-import pytest
-
 from Thunder.bot import multi_clients, work_loads
 from Thunder.server import stream_routes as sr
 
 
-async def test_viewer_disconnect_before_headers_is_not_logged_as_stream_failure(monkeypatch, caplog):
+async def test_viewer_disconnect_before_headers_is_not_logged_as_stream_failure(caplog):
     from aiohttp.client_exceptions import ClientConnectionResetError
 
     multi_clients.clear()
