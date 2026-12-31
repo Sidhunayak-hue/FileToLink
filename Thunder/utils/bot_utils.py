@@ -217,4 +217,6 @@ async def is_admin(cli: Client, chat_id_val: int) -> bool:
 
 
 async def reply(msg: Message, **kwargs):
-    return await with_flood_retry(lambda: msg.reply_text(**kwargs, quote=True, disable_web_page_preview=True))
+    kwargs.setdefault("reply_to_message_id", msg.id)
+    kwargs.setdefault("disable_web_page_preview", True)
+    return await with_flood_retry(lambda: msg.reply_text(**kwargs))
