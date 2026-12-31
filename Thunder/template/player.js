@@ -15,6 +15,36 @@
 
   const player = document.getElementById("player");
   const playerFallback = document.getElementById("playerFallback");
+
+  // Opt-in browser diagnostics: append ?debug=1 to the player page.
+  // Never include stream URLs, filenames, tokens, or request headers in this panel.
+  const playerDebug = new URLSearchParams(window.location.search).get("debug") === "1";
+  let debugPanel = null;
+  const debugLog = (label, detail = "") => {
+    if (!playerDebug) return;
+    if (!debugPanel) {
+      debugPanel = document.createElement("pre");
+      debugPanel.id = "playerDebug";
+      debugPanel.setAttribute("role", "status");
+      debugPanel.style.cssText = "margin:12px;padding:10px;max-height:32vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:#111;color:#b8f7c5;border:1px solid #555;border-radius:8px;font:12px/1.45 monospace";
+      (document.querySelector(".screen") || document.body).appendChild(debugPanel);
+    }
+    const line = new Date().toISOString().slice(11, 23) + " " + label +
+      (detail ? " — " + String(detail).slice(0, 240) : "");
+    debugPanel.textContent += (debugPanel.textContent ? "\\n" : "") + line;
+  };
+  if (playerDebug) {
+    debugLog("diagnostics enabled", "secureContext=" + window.isSecureContext +
+      ", WebCodecs=" + Boolean(window.VideoDecoder && window.AudioDecoder) +
+      ", wasm=" + typeof WebAssembly + ", userAgent=" + navigator.userAgent);
+    window.addEventListener("error", (event) => {
+      debugLog("window error", event.message || "resource/script error");
+    });
+    window.addEventListener("unhandledrejection", (event) => {
+      const reason = event.reason;
+      debugLog("unhandled rejection", reason && reason.message ? reason.message : String(reason || "unknown"));
+    });
+  }
   const copyBtn = document.getElementById("copyBtn");
   const downloadBtn = document.getElementById("downloadBtn");
   const playersToggle = document.getElementById("playersToggle");
@@ -103,17 +133,31 @@
   };
 
   player?.addEventListener("nativefallback", () => {
+    debugLog("nativefallback");
     showToast("This browser handles the file natively; some tracks may be unavailable.");
   });
   player?.addEventListener("error", () => {
+    const mediaError = player.error;
+    debugLog("media error", mediaError ? "code=" + mediaError.code + " message=" + (mediaError.message || "") : "no MediaError details");
     showToast("Playback failed. Try an external player below.", "error");
   });
   player?.addEventListener("errordisplay", (event) => {
-    if (event.detail?.canRetry) return;
+    const detail = event.detail || {};
+    debugLog("player errordisplay", [detail.title, detail.message, "canRetry=" + Boolean(detail.canRetry), "canTrySoftware=" + Boolean(detail.canTrySoftware)].filter(Boolean).join("; "));
+    if (detail.canRetry) return;
     playbackFailed = true;
     revealFallback();
   });
-  document.getElementById("moviPlayerScript")?.addEventListener("error", () => {
+  for (const eventName of ["loadstart", "loadedmetadata", "loadeddata", "canplay", "playing", "waiting", "stalled", "seeking", "seeked", "ended", "statechange"]) {
+    player?.addEventListener(eventName, (event) => {
+      const detail = eventName === "statechange" ? event.detail : "";
+      debugLog("player " + eventName, detail && typeof detail === "object" ? JSON.stringify(detail) : detail);
+    });
+  }
+  const moviScript = document.getElementById("moviPlayerScript");
+  moviScript?.addEventListener("load", () => debugLog("Movi module loaded"));
+  moviScript?.addEventListener("error", () => {
+    debugLog("Movi module failed to load");
     playbackFailed = true;
     revealFallback();
   });
@@ -183,9 +227,10 @@
 
   // The player builds its chrome once the source is known, so wait for it.
   if (player) {
-    fallbackTimer = setTimeout(revealFallback, PLAYER_FALLBACK_DELAY_MS);
+    fallbackTimer = setTimeout(() => { debugLog("player init timeout", "custom element defined but no readiness event observed"); revealFallback(); }, PLAYER_FALLBACK_DELAY_MS);
     player.addEventListener("loadedmetadata", addTrackButtons);
     const onPlayerReady = () => {
+      debugLog("custom element ready", "movi-player version=" + (player.version || "unknown"));
       if (fallbackTimer !== null) {
         clearTimeout(fallbackTimer);
         fallbackTimer = null;
@@ -198,7 +243,7 @@
       addTrackButtons();
     };
     if (customElements.get("movi-player")) onPlayerReady();
-    else customElements.whenDefined("movi-player").then(() => setTimeout(onPlayerReady, 0));
+    else customElements.whenDefined("movi-player").then(() => setTimeout(onPlayerReady, 0)).catch((error) => debugLog("custom element registration failed", error && error.message));
   }
 
   // ── External players ─────────────────────────────────────────────────────
