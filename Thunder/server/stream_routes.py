@@ -568,9 +568,10 @@ async def _serve_media_response(
     try:
         while bytes_sent < content_length:
             try:
-                chunk = await asyncio.wait_for(
-                    anext(stream), timeout=STREAM_CLIENT_STALL_TIMEOUT_SECONDS
-                )
+                # ByteStreamer owns the chunk idle timeout and bounded retry/resume
+                # loop. A shorter route-level timeout cancels its iterator before
+                # that recovery logic can run.
+                chunk = await anext(stream)
             except StopAsyncIteration:
                 break
             except (TimeoutError, StreamThrottled, StreamRetryable, *RETRYABLE_STREAM_ERRORS) as stream_error:
