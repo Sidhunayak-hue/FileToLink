@@ -55,13 +55,13 @@ async def _reply_join_prompt(client: Client, message: Message) -> None:
                 ])
             await with_flood_retry(lambda: message.reply_text(
                 MSG_COMMUNITY_CHANNEL.format(channel_title=escape_markdown(title)),
-                quote=True,
+                reply_to_message_id=message.id,
                 reply_markup=InlineKeyboardMarkup(buttons),
             ))
         else:
             await with_flood_retry(lambda: message.reply_text(
                 "You must join the required channel to receive streaming links.",
-                quote=True
+                reply_to_message_id=message.id
             ))
     except Exception as reply_error:
         logger.error(f"Failed to send force-channel prompt: {reply_error}", exc_info=True)
@@ -121,7 +121,7 @@ async def force_channel_check(
             try:
                 await with_flood_retry(lambda: message.reply_text(
                     "Unable to verify channel membership right now due to rate limits. Please try again shortly.",
-                    quote=True
+                    reply_to_message_id=message.id
                 ))
             except Exception as reply_error:
                 logger.error(f"Failed to send force-channel error reply: {reply_error}", exc_info=True)
@@ -132,7 +132,7 @@ async def force_channel_check(
             try:
                 await with_flood_retry(lambda: message.reply_text(
                     "An unexpected error occurred while checking channel membership. Please try again.",
-                    quote=True
+                    reply_to_message_id=message.id
                 ))
             except Exception as reply_error:
                 logger.error(f"Failed to send force-channel error reply: {reply_error}", exc_info=True)

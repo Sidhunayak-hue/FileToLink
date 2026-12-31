@@ -163,7 +163,7 @@ async def send_channel_links(
     try:
         if target_msg:
             await send_to_storage(lambda: target_msg.reply_text(
-                text, disable_web_page_preview=True, quote=True
+                text, disable_web_page_preview=True, reply_to_message_id=target_msg.id
             ))
         else:
             await send_to_storage(lambda: StreamBot.send_message(
@@ -216,7 +216,7 @@ async def send_dm_links(bot: Client, user_id: int, links: dict[str, Any], chat_t
 async def send_link(msg: Message, links: dict[str, Any]):
     await with_flood_retry(lambda: msg.reply_text(
         _links_text(links),
-        quote=True,
+        reply_to_message_id=msg.id,
         parse_mode=enums.ParseMode.MARKDOWN,
         disable_web_page_preview=True,
         reply_markup=get_link_buttons(links)
@@ -245,7 +245,7 @@ async def link_handler(bot: Client, msg: Message, **kwargs):
                 disable_web_page_preview=True,
                 parse_mode=enums.ParseMode.MARKDOWN,
                 reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(MSG_BUTTON_START_CHAT, url=invite_link)]]),
-                quote=True
+                reply_to_message_id=message.id
             ))
             return
 
@@ -276,7 +276,9 @@ async def link_handler(bot: Client, msg: Message, **kwargs):
                 await reply_user_err(message, MSG_ERROR_INVALID_NUMBER)
                 return
 
-        status_msg = await with_flood_retry(lambda: message.reply_text(MSG_PROCESSING_REQUEST, quote=True))
+        status_msg = await with_flood_retry(
+            lambda: message.reply_text(MSG_PROCESSING_REQUEST, reply_to_message_id=message.id)
+        )
         shortener_val = handler_kwargs.get('shortener', shortener_val)
         if num_files == 1:
             await process_single(
@@ -325,7 +327,9 @@ async def private_receive_handler(bot: Client, msg: Message, **kwargs):
         notification_msg = handler_kwargs.get('notification_msg')
 
         await log_newusr(client, message.from_user.id, message.from_user.first_name or "")
-        status_msg = await with_flood_retry(lambda: message.reply_text(MSG_PROCESSING_FILE, quote=True))
+        status_msg = await with_flood_retry(
+            lambda: message.reply_text(MSG_PROCESSING_FILE, reply_to_message_id=message.id)
+        )
         await process_single(client, message, message, status_msg, shortener_val, notification_msg=notification_msg)
 
     await handle_rate_limited_request(bot, msg, _actual_private_receive_handler, **kwargs)
