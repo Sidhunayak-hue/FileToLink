@@ -31,7 +31,7 @@
     }
     const line = new Date().toISOString().slice(11, 23) + " " + label +
       (detail ? " — " + String(detail).slice(0, 240) : "");
-    debugPanel.textContent += (debugPanel.textContent ? "\\n" : "") + line;
+    debugPanel.textContent += (debugPanel.textContent ? "\n" : "") + line;
   };
   if (playerDebug) {
     debugLog("diagnostics enabled", "secureContext=" + window.isSecureContext +
