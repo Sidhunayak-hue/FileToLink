@@ -218,13 +218,16 @@ async def test_unknown_template_variable_fails_loudly():
 
 
 
-async def test_player_module_is_pinned_with_subresource_integrity():
+async def test_player_module_is_pinned_without_invalid_subresource_integrity():
     page = await render_template.render_media_page(
         "clip.mp4", URL_WITH_AMPERSAND, mime_type="video/mp4"
     )
     assert 'id="moviPlayerScript"' in page
-    assert 'integrity="sha384-MiadXwbnxmwu8zgutuLZHSnaqFF26QjXlnmi3y5MvCedBkHThmEs5+F+ZeRx9m+y"' in page
-    assert 'crossorigin="anonymous"' in page
+    script = page.split('<script type="module" id="moviPlayerScript"', 1)[1].split("</script>", 1)[0]
+    assert 'src="https://cdn.jsdelivr.net/npm/movi-player@0.4.1/dist/element.js"' in script
+    assert 'crossorigin="anonymous"' in script
+    # The previous SHA-384 value was malformed and caused browsers to reject the module.
+    assert "integrity=" not in script
     assert "playerFallback" in page
 
 
