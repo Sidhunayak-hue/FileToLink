@@ -250,3 +250,17 @@ async def test_player_has_bounded_startup_fallback_and_clears_it_on_playable_dat
     assert 'player.addEventListener("playing", onPlayable)' in source
     assert "playback startup timeout" in source
     assert 'getElementById("openExternalPlayer")' in source
+
+
+async def test_player_waits_for_a_rendered_frame_and_reports_decoder_diagnostics():
+    source = (TEMPLATE_DIR / "player.js").read_text(encoding="utf-8")
+
+    # canplay/playing alone are not proof that the iPhone actually rendered pixels.
+    assert "requestVideoFrameCallback" in source
+    assert "FIRST VIDEO FRAME RENDERED" in source
+    assert "first-frame startup timeout" in source
+    assert "frame stall timeout" in source
+    assert "decoderMode" in source
+    assert "WebCodecs VideoDecoder=" in source
+    assert "playerFallbackMessage" in source
+    assert "HEVC profile" in source
