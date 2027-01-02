@@ -310,3 +310,21 @@ async def test_a_finished_request_does_not_wait_to_log_itself(pipeline, monkeypa
         assert logged == []
     await asyncio.gather(*bot_utils.background_tasks)
     assert logged == [RECORD["canonical_message_id"]]
+
+
+async def test_canonical_stream_link_uses_compact_watch_path(monkeypatch):
+    captured = {}
+
+    async def build_links(**kwargs):
+        captured.update(kwargs)
+        return kwargs
+
+    monkeypatch.setattr(bot_utils, "_build_links", build_links)
+    links = await bot_utils.gen_canonical_links(
+        file_name="Mahaan (2022).mkv", file_size=1234, public_hash="a" * 20,
+        shortener=False,
+    )
+
+    assert captured["stream_path"] == f"/watch/{'a' * 20}"
+    assert captured["download_path"].startswith("/f/" + "a" * 20 + "/")
+    assert links["media_name"] == "Mahaan (2022).mkv"
