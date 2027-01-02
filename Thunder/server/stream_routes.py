@@ -974,6 +974,43 @@ async def _deliver_media(
         lease.release()
 
 
+@routes.get("/api/v1/media-info/{secure_hash:[0-9a-f]{20}}")
+async def canonical_media_info(request: web.Request):
+    """Return codec IDs after reading at most 8 MiB from Telegram, never the whole file."""
+    from Thunder.utils.media_probe import probe_matroska
+
+    try:
+        secure_hash = validate_public_hash(request.match_info["secure_hash"])
+        record = await get_file_by_hash(secure_hash, raise_on_error=False)
+        if not record:
+            raise FileNotFound("Canonical file not found")
+        media_id = int(record["canonical_message_id"])
+        lease = _ClientLease(media_id)
+        try:
+            target = await lease.current_streamer.get_message(media_id, FloodBudget())
+            prefix = await lease.current_streamer.read_prefix(target, max_bytes=8 * 1024 * 1024)
+            result = probe_matroska(prefix, max_bytes=8 * 1024 * 1024)
+            result.update({
+                "file_name": record.get("file_name"),
+                "file_size": int(record.get("file_size") or 0),
+                "telegram_message_id": media_id,
+                "diagnostic_scope": "container and track codec IDs only; no frame decoding",
+            })
+            return web.json_response(result, headers=CORS_HEADERS)
+        finally:
+            lease.release()
+    except (InvalidHash, FileNotFound) as error:
+        raise web.HTTPNotFound(text="Resource not found", headers=CORS_HEADERS) from error
+    except (StreamRetryable, StreamThrottled) as error:
+        raise _retryable(error, "Telegram could not read the bounded media probe.") from error
+    except Exception as error:
+        error_id = secrets.token_hex(6)
+        logger.error(f"Media info probe failed {error_id}: {error}", exc_info=True)
+        raise web.HTTPInternalServerError(
+            text=f"Media info probe failed: {error_id}", headers=CORS_HEADERS
+        ) from error
+
+
 @routes.get(r"/download/{secure_hash:[0-9a-f]{20}}", allow_head=True)
 @routes.get(r"/f/{secure_hash}/{name:.+}", allow_head=True)
 async def canonical_media_delivery(request: web.Request):
