@@ -75,6 +75,7 @@
                              theme="dark" themecolor="#ff5533"></movi-player>
                 <div class="player-fallback" id="playerFallback" role="status" aria-live="assertive" hidden>
                     <p id="playerFallbackMessage">Inline playback could not start in this browser. Try an external player.</p>
+                    <button type="button" class="cmd-btn" id="retrySoftwareDecoder">Retry with software decoder</button>
                     <button type="button" class="cmd-btn" id="openExternalPlayer">Open in external player</button>
                     <a class="cmd-btn primary" href="{{ download_url }}" download="{{ file_name }}">Download</a>
                 </div>
