@@ -9,7 +9,7 @@ from pyrogram.errors import FloodWait
 from pyrogram.session.session import Session
 
 from Thunder.utils import flood_wait
-from Thunder.utils.custom_dl import CHUNK_SIZE, ByteStreamer
+from Thunder.utils.custom_dl import CHUNK_SIZE, STREAM_MAX_ACTIVE_FETCHES, ByteStreamer
 
 MB = 1024 * 1024
 TOTAL_CHUNKS = 5
@@ -148,6 +148,21 @@ async def test_parallel_getfile_yields_chunks_in_offset_order():
     assert client.session.max_active >= 2
     assert client.session.max_active <= 8
     assert client.fallback_calls == []
+
+
+async def test_getfile_semaphore_caps_requests_across_concurrent_streams():
+    client = DirectClient()
+    client.session.flood_offsets.clear()
+    streamer = make_streamer(client)
+
+    results = await asyncio.gather(*(
+        [chunk async for chunk in streamer.stream_file(42)]
+        for _ in range(5)
+    ))
+
+    assert all([chunk[0] for chunk in result] == list(range(TOTAL_CHUNKS)) for result in results)
+    assert client.session.max_active <= STREAM_MAX_ACTIVE_FETCHES
+    assert client.session.max_active == STREAM_MAX_ACTIVE_FETCHES
 
 
 async def test_getfile_range_starts_at_correct_chunk_and_limits_fetches():
