@@ -338,6 +338,8 @@
       debugLog("HLS play rejected", error?.message || String(error));
       playCompatibleHls.disabled = false;
       playCompatibleHls.textContent = "Retry iPhone-compatible HLS";
+      if (playerFallback) playerFallback.hidden = false;
+      compatibleHlsPlayer.hidden = true;
       showToast("The compatible stream is preparing. Tap retry in a few seconds.", "error");
     }
   });
@@ -348,6 +350,8 @@
       playCompatibleHls.disabled = false;
       playCompatibleHls.textContent = "Retry iPhone-compatible HLS";
     }
+    if (playerFallback) playerFallback.hidden = false;
+    compatibleHlsPlayer.hidden = true;
     showToast("Compatible HLS playback failed. Try an external player.", "error");
   });
   compatibleHlsPlayer?.addEventListener("playing", () => {
