@@ -112,7 +112,6 @@ async def gen_canonical_links(
 ) -> dict[str, str]:
     media_name = str(file_name)
     media_size = humanbytes(file_size)
-    encoded_name = quote_media_name(media_name)
     return await _build_links(
         download_path=f"/download/{public_hash}",
         stream_path=f"/watch/{public_hash}",
