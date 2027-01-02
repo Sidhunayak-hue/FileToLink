@@ -1,10 +1,12 @@
 """Tests for ordered, bounded Telegram upload.GetFile streaming."""
 import asyncio
+import inspect
 from typing import cast
 
 from pyrogram import raw
 from pyrogram.client import Client
 from pyrogram.errors import FloodWait
+from pyrogram.session.session import Session
 
 from Thunder.utils import flood_wait
 from Thunder.utils.custom_dl import CHUNK_SIZE, ByteStreamer
@@ -125,6 +127,11 @@ class DirectClient:
             yield b"fallback"
         finally:
             self.closed = True
+
+
+def test_pinned_wzgram_exposes_the_required_media_session_api():
+    assert callable(getattr(Client, "get_session", None))
+    assert "sleep_threshold" in inspect.signature(Session.invoke).parameters
 
 
 def make_streamer(client):
