@@ -12,10 +12,13 @@ def test_hls_fallback_transcodes_to_phone_compatible_h264_aac():
     )
 
     assert command[0] == "ffmpeg"
-    assert "-c:v" in command and command[command.index("-c:v") + 1] == "libx264"
-    assert "-c:a" in command and command[command.index("-c:a") + 1] == "aac"
+    assert "-c:v" in command
+    assert command[command.index("-c:v") + 1] == "libx264"
+    assert "-c:a" in command
+    assert command[command.index("-c:a") + 1] == "aac"
     assert "yuv420p" in command
-    assert "-f" in command and command[command.index("-f") + 1] == "hls"
+    assert "-f" in command
+    assert command[command.index("-f") + 1] == "hls"
     assert "master.m3u8" in command[-1]
     assert "segment_%05d.ts" in command[command.index("-hls_segment_filename") + 1]
     assert "ultrafast" in command
