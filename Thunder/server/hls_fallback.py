@@ -32,11 +32,14 @@ def build_ffmpeg_command(source_url: str, output_dir: Path) -> list[str]:
         "-i", source_url,
         "-map", "0:v:0", "-map", "0:a:0?",
         "-sn", "-dn",
-        "-vf", "scale='min(1920,iw)':-2:flags=fast_bilinear",
+        # Compatibility rendition is intentionally capped to a modest 480p bitrate
+        # to avoid filling a small dyno's ephemeral filesystem on long movies.
+        "-vf", "scale='min(854,iw)':-2:flags=fast_bilinear",
         "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-        "-crf", "25", "-maxrate", "5M", "-bufsize", "10M",
-        "-pix_fmt", "yuv420p", "-profile:v", "high", "-level", "4.1",
-        "-c:a", "aac", "-b:a", "128k", "-ac", "2",
+        "-b:v", "650k", "-maxrate", "750k", "-bufsize", "1500k",
+        "-pix_fmt", "yuv420p", "-profile:v", "baseline", "-level", "3.0",
+        "-force_key_frames", "expr:gte(t,n_forced*4)",
+        "-c:a", "aac", "-b:a", "96k", "-ac", "2",
         "-f", "hls", "-hls_time", "4", "-hls_list_size", "0",
         "-hls_playlist_type", "event",
         "-hls_flags", "independent_segments+temp_file",
@@ -65,6 +68,13 @@ async def _ensure_job(secure_hash: str) -> dict:
                 text="The compatibility converter is busy. Please retry shortly.",
                 headers={"Retry-After": "15"},
             )
+
+        # Keep at most one completed rendition on the ephemeral dyno disk.
+        # Active jobs are never evicted; a second active conversion is rejected.
+        for old_hash, old_job in tuple(_JOBS.items()):
+            if old_hash != secure_hash and old_job["process"].returncode is not None:
+                shutil.rmtree(old_job["directory"], ignore_errors=True)
+                _JOBS.pop(old_hash, None)
 
         record = await get_file_by_hash(secure_hash, raise_on_error=False)
         if not record:
@@ -168,4 +178,5 @@ async def cleanup_hls_jobs(_app: web.Application) -> None:
             except TimeoutError:
                 process.kill()
                 await process.wait()
+        shutil.rmtree(job["directory"], ignore_errors=True)
     _JOBS.clear()
