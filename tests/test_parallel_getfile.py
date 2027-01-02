@@ -8,7 +8,7 @@ from pyrogram.client import Client
 from pyrogram.errors import FloodWait
 from pyrogram.session.session import Session
 
-from Thunder.utils import flood_wait
+from Thunder.utils import custom_dl
 from Thunder.utils.custom_dl import CHUNK_SIZE, STREAM_MAX_ACTIVE_FETCHES, ByteStreamer
 
 MB = 1024 * 1024
@@ -185,7 +185,7 @@ async def test_getfile_floodwait_resumes_after_last_yielded_chunk(monkeypatch):
     async def fake_sleep(delay):
         sleeps.append(delay)
 
-    monkeypatch.setattr(flood_wait.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(custom_dl, "sleep_flood_wait", fake_sleep)
     client = DirectClient()
 
     chunks = [chunk async for chunk in make_streamer(client).stream_file(42)]
@@ -227,7 +227,7 @@ async def test_read_prefix_never_reads_more_than_the_requested_limit():
     )
 
     assert len(prefix) == CHUNK_SIZE
-    assert set(client.session.offsets) == {0, CHUNK_SIZE}
+    assert set(client.session.offsets) == {0}
 
 
 def _ebml_element(element_id: bytes, payload: bytes) -> bytes:
