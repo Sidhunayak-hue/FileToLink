@@ -248,6 +248,26 @@
       }
     });
   }
+  document.getElementById("retrySoftwareDecoder")?.addEventListener("click", () => {
+    if (!player || !streamUrl) return;
+    firstFrameRendered = false;
+    playbackFailed = false;
+    if (fallbackTimer !== null) clearTimeout(fallbackTimer);
+    if (stallTimer !== null) clearTimeout(stallTimer);
+    fallbackTimer = setTimeout(() => {
+      if (!firstFrameRendered) {
+        debugLog("software retry first-frame timeout", JSON.stringify(mediaSnapshot()));
+        revealFallback("Software decoding also failed to render a frame. Please use an external player.");
+      }
+    }, PLAYER_FALLBACK_DELAY_MS);
+    player.hidden = false;
+    if (playerFallback) playerFallback.hidden = true;
+    player.setAttribute("sw", "true");
+    player.setAttribute("src", streamUrl);
+    if (typeof player.load === "function") player.load();
+    debugLog("software decoder retry requested", "sw=true");
+  });
+
   const moviScript = document.getElementById("moviPlayerScript");
   moviScript?.addEventListener("load", () => debugLog("Movi module loaded"));
   moviScript?.addEventListener("error", () => {
