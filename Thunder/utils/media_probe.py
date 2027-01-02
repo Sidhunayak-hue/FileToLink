@@ -46,7 +46,6 @@ def _vint(data: bytes, pos: int, *, keep_marker: bool = False) -> tuple[int, int
 def _element(data: bytes, pos: int) -> tuple[bytes, int, int, int]:
     element_id, id_len = _vint(data, pos, keep_marker=True)
     size, size_len = _vint(data, pos + id_len)
-    size_bytes = size_len
     unknown = size == (1 << (7 * size_len)) - 1
     payload_start = pos + id_len + size_len
     payload_end = len(data) if unknown else payload_start + size
