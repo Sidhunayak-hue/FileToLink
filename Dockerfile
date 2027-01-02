@@ -8,6 +8,10 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
+# FFmpeg is used only when a viewer explicitly requests the iPhone-compatible HLS fallback.
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
 # Prebuilt wheels (see requirements.txt); no build toolchain needed.
 COPY requirements.txt .
 
