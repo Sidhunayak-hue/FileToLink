@@ -326,5 +326,5 @@ async def test_canonical_stream_link_uses_compact_watch_path(monkeypatch):
     )
 
     assert captured["stream_path"] == f"/watch/{'a' * 20}"
-    assert captured["download_path"].startswith("/f/" + "a" * 20 + "/")
+    assert captured["download_path"] == f"/download/{'a' * 20}"
     assert links["media_name"] == "Mahaan (2022).mkv"
