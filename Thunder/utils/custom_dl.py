@@ -286,9 +286,12 @@ class ByteStreamer:
     ) -> AsyncGenerator[bytes]:
         direct_started = False
         try:
-            async for chunk in self._direct_chunks(target, chunk_offset, chunk_limit):
-                direct_started = True
-                yield chunk
+            async with aclosing(
+                self._direct_chunks(target, chunk_offset, chunk_limit)
+            ) as direct:
+                async for chunk in direct:
+                    direct_started = True
+                    yield chunk
             return
         except DirectFetchUnsupported as error:
             if direct_started:
