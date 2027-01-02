@@ -352,3 +352,11 @@ async def test_read_range_fetches_only_requested_offset_and_length():
     )
     assert data == bytes([2]) * CHUNK_SIZE
     assert set(client.session.offsets) == {2 * CHUNK_SIZE}
+
+    client.session.offsets.clear()
+    unaligned = await streamer.read_range(
+        await streamer.get_message(42), offset=2 * CHUNK_SIZE + 123,
+        length=500, max_bytes=500,
+    )
+    assert unaligned == bytes([2]) * 500
+    assert set(client.session.offsets) == {2 * CHUNK_SIZE}
