@@ -216,3 +216,65 @@ async def test_unsupported_direct_response_falls_back_to_stream_media():
     assert chunks == [b"fallback"]
     assert client.fallback_calls == [(0, 0)]
     assert client.closed is True
+
+async def test_read_prefix_never_reads_more_than_the_requested_limit():
+    client = DirectClient()
+    streamer = make_streamer(client)
+
+    prefix = await streamer.read_prefix(
+        await streamer.get_message(42), max_bytes=CHUNK_SIZE + 123
+    )
+
+    assert len(prefix) == CHUNK_SIZE + 123
+    assert set(client.session.offsets) == {0, CHUNK_SIZE}
+
+
+def _ebml_element(element_id: bytes, payload: bytes) -> bytes:
+    size = len(payload)
+    if size < 127:
+        size_bytes = bytes([0x80 | size])
+    else:
+        size_bytes = bytes([0x40 | (size >> 8), size & 0xFF])
+    return element_id + size_bytes + payload
+
+
+def test_matroska_probe_extracts_video_audio_and_subtitle_codec_ids():
+    from Thunder.utils.media_probe import probe_matroska
+
+    def text_element(element_id, value):
+        return _ebml_element(element_id, value.encode())
+
+    def uint_element(element_id, value):
+        return _ebml_element(element_id, bytes([value]))
+
+    video = _ebml_element(
+        b"\\xae",
+        uint_element(b"\\x83", 1) + text_element(b"\\x86", "V_MPEGH/ISO/HEVC"),
+    )
+    audio = _ebml_element(
+        b"\\xae",
+        uint_element(b"\\x83", 2) + text_element(b"\\x86", "A_AC3"),
+    )
+    subtitle = _ebml_element(
+        b"\\xae",
+        uint_element(b"\\x83", 17) + text_element(b"\\x86", "S_TEXT/UTF8"),
+    )
+    tracks = _ebml_element(b"\\x16\\x54\\xae\\x6b", video + audio + subtitle)
+    segment = _ebml_element(b"\\x18\\x53\\x80\\x67", tracks)
+    parsed = probe_matroska(b"\\x1a\\x45\\xdf\\xa3" + segment)
+
+    assert parsed["container"] == "Matroska/WebM (EBML)"
+    assert parsed["video"][0]["codec_id"] == "V_MPEGH/ISO/HEVC"
+    assert parsed["audio"][0]["codec_id"] == "A_AC3"
+    assert parsed["subtitles"][0]["codec_id"] == "S_TEXT/UTF8"
+    assert parsed["complete"] is True
+
+
+def test_matroska_probe_respects_prefix_limit_and_reports_missing_tracks():
+    from Thunder.utils.media_probe import probe_matroska
+
+    parsed = probe_matroska(b"\\x1a\\x45\\xdf\\xa3" + b"\\x00" * 200, max_bytes=16)
+
+    assert parsed["probe_bytes"] == 16
+    assert parsed["probe_limit_bytes"] == 16
+    assert parsed["tracks_found"] is False
