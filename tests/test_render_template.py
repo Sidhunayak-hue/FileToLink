@@ -134,6 +134,7 @@ async def test_player_is_configured_for_mkv_playback():
     assert 'fallback="native"' in page
     assert "controls" in page
     assert "Open in external player" in page
+    assert "Retry with software decoder" in page
 
 
 @pytest.mark.parametrize(
@@ -264,3 +265,4 @@ async def test_player_waits_for_a_rendered_frame_and_reports_decoder_diagnostics
     assert "WebCodecs VideoDecoder=" in source
     assert "playerFallbackMessage" in source
     assert "HEVC profile" in source
+    assert 'setAttribute("sw", "true")' in source
