@@ -120,7 +120,7 @@
   themeToggle?.addEventListener("click", toggleTheme);
 
   // ── Playback failures ────────────────────────────────────────────────────
-  const PLAYER_FALLBACK_DELAY_MS = 8000;
+  const PLAYER_FALLBACK_DELAY_MS = 20000;
   let playbackFailed = false;
   let fallbackTimer = null;
   const revealFallback = () => {
@@ -139,6 +139,8 @@
   player?.addEventListener("error", () => {
     const mediaError = player.error;
     debugLog("media error", mediaError ? "code=" + mediaError.code + " message=" + (mediaError.message || "") : "no MediaError details");
+    playbackFailed = true;
+    revealFallback();
     showToast("Playback failed. Try an external player below.", "error");
   });
   player?.addEventListener("errordisplay", (event) => {
@@ -229,12 +231,29 @@
   if (player) {
     fallbackTimer = setTimeout(() => { debugLog("player init timeout", "custom element defined but no readiness event observed"); revealFallback(); }, PLAYER_FALLBACK_DELAY_MS);
     player.addEventListener("loadedmetadata", addTrackButtons);
-    const onPlayerReady = () => {
-      debugLog("custom element ready", "movi-player version=" + (player.version || "unknown"));
+    const onPlayable = () => {
       if (fallbackTimer !== null) {
         clearTimeout(fallbackTimer);
         fallbackTimer = null;
       }
+      playbackFailed = false;
+      player.hidden = false;
+      if (playerFallback) playerFallback.hidden = true;
+      debugLog("playback ready");
+    };
+    player.addEventListener("canplay", onPlayable);
+    player.addEventListener("playing", onPlayable);
+    const onPlayerReady = () => {
+      debugLog("custom element ready", "movi-player version=" + (player.version || "unknown"));
+      if (fallbackTimer !== null) clearTimeout(fallbackTimer);
+      // Registration is not proof that media can play; wait for canplay/playing.
+      fallbackTimer = setTimeout(() => {
+        if (!playbackFailed) {
+          playbackFailed = true;
+          debugLog("playback startup timeout", PLAYER_FALLBACK_DELAY_MS + "ms without canplay");
+          revealFallback();
+        }
+      }, PLAYER_FALLBACK_DELAY_MS);
       if (playbackFailed) revealFallback();
       else {
         player.hidden = false;
@@ -418,6 +437,11 @@
     }
     playersToggle?.setAttribute("aria-expanded", String(open));
   };
+
+  document.getElementById("openExternalPlayer")?.addEventListener("click", () => {
+    if (playersToggle?.getAttribute("aria-expanded") !== "true") playersToggle?.click();
+    playersToggle?.focus();
+  });
 
   playersToggle?.addEventListener("click", () => {
     const expanded = playersToggle.getAttribute("aria-expanded") === "true";
