@@ -104,6 +104,7 @@ class DirectClient:
 
     def __init__(self):
         self.session = FakeMediaSession()
+        self.message_cache = {}
         self.fallback_calls = []
         self.closed = False
 
@@ -248,20 +249,20 @@ def test_matroska_probe_extracts_video_audio_and_subtitle_codec_ids():
         return _ebml_element(element_id, bytes([value]))
 
     video = _ebml_element(
-        b"\\xae",
-        uint_element(b"\\x83", 1) + text_element(b"\\x86", "V_MPEGH/ISO/HEVC"),
+        b"\xae",
+        uint_element(b"\x83", 1) + text_element(b"\x86", "V_MPEGH/ISO/HEVC"),
     )
     audio = _ebml_element(
-        b"\\xae",
-        uint_element(b"\\x83", 2) + text_element(b"\\x86", "A_AC3"),
+        b"\xae",
+        uint_element(b"\x83", 2) + text_element(b"\x86", "A_AC3"),
     )
     subtitle = _ebml_element(
-        b"\\xae",
-        uint_element(b"\\x83", 17) + text_element(b"\\x86", "S_TEXT/UTF8"),
+        b"\xae",
+        uint_element(b"\x83", 17) + text_element(b"\x86", "S_TEXT/UTF8"),
     )
-    tracks = _ebml_element(b"\\x16\\x54\\xae\\x6b", video + audio + subtitle)
-    segment = _ebml_element(b"\\x18\\x53\\x80\\x67", tracks)
-    parsed = probe_matroska(b"\\x1a\\x45\\xdf\\xa3" + segment)
+    tracks = _ebml_element(b"\x16\x54\xae\x6b", video + audio + subtitle)
+    segment = _ebml_element(b"\x18\x53\x80\x67", tracks)
+    parsed = probe_matroska(b"\x1a\x45\xdf\\xa3" + segment)
 
     assert parsed["container"] == "Matroska/WebM (EBML)"
     assert parsed["video"][0]["codec_id"] == "V_MPEGH/ISO/HEVC"
@@ -273,7 +274,7 @@ def test_matroska_probe_extracts_video_audio_and_subtitle_codec_ids():
 def test_matroska_probe_respects_prefix_limit_and_reports_missing_tracks():
     from Thunder.utils.media_probe import probe_matroska
 
-    parsed = probe_matroska(b"\\x1a\\x45\\xdf\\xa3" + b"\\x00" * 200, max_bytes=16)
+    parsed = probe_matroska(b"\x1a\x45\xdf\\xa3" + b"\x00" * 200, max_bytes=16)
 
     assert parsed["probe_bytes"] == 16
     assert parsed["probe_limit_bytes"] == 16
