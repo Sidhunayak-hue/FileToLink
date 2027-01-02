@@ -31,3 +31,8 @@ def test_platform_files_consumed_at_deploy_time_still_exist():
     # Local tooling and buildpack deploys read this; the Docker image does not.
     assert (REPO / ".python-version").read_text(encoding="utf-8").strip(), \
         "uv and buildpack-based deploys read this to pick the interpreter"
+
+
+def test_docker_image_installs_ffmpeg_for_opt_in_hls_fallback():
+    dockerfile = (REPO / "Dockerfile").read_text(encoding="utf-8")
+    assert "apt-get install -y --no-install-recommends ffmpeg" in dockerfile
