@@ -961,6 +961,7 @@ async def _deliver_media(
         lease.release()
 
 
+@routes.get(r"/download/{secure_hash:[0-9a-f]{20}}", allow_head=True)
 @routes.get(r"/f/{secure_hash}/{name:.+}", allow_head=True)
 async def canonical_media_delivery(request: web.Request):
     try:
