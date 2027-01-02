@@ -262,7 +262,7 @@ def test_matroska_probe_extracts_video_audio_and_subtitle_codec_ids():
     )
     tracks = _ebml_element(b"\x16\x54\xae\x6b", video + audio + subtitle)
     segment = _ebml_element(b"\x18\x53\x80\x67", tracks)
-    parsed = probe_matroska(b"\x1a\x45\xdf\\xa3" + segment)
+    parsed = probe_matroska(b"\x1a\x45\xdf\xa3" + segment)
 
     assert parsed["container"] == "Matroska/WebM (EBML)"
     assert parsed["video"][0]["codec_id"] == "V_MPEGH/ISO/HEVC"
