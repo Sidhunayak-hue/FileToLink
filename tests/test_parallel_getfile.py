@@ -154,10 +154,10 @@ async def test_getfile_semaphore_caps_requests_across_concurrent_streams():
     client.session.flood_offsets.clear()
     streamer = make_streamer(client)
 
-    results = await asyncio.gather(*(
-        [chunk async for chunk in streamer.stream_file(42)]
-        for _ in range(5)
-    ))
+    async def collect():
+        return [chunk async for chunk in streamer.stream_file(42)]
+
+    results = await asyncio.gather(*(collect() for _ in range(5)))
 
     assert all([chunk[0] for chunk in result] == list(range(TOTAL_CHUNKS)) for result in results)
     assert client.session.max_active <= STREAM_MAX_ACTIVE_FETCHES
