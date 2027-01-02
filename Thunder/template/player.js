@@ -306,12 +306,10 @@
         revealFallback("The player did not render a video frame. This browser may not support this HEVC profile; open it in an external player.");
       }
     }, PLAYER_FALLBACK_DELAY_MS);
-    player.addEventListener("loadedmetadata", addTrackButtons);
     const onPlayerReady = () => {
       debugLog("custom element ready", "movi-player version=" + (player.version || "unknown"));\n      try { if (playerDebug) localStorage.setItem("movi-debug", "true"); } catch { /* storage may be blocked */ }
       debugLog("decoder diagnostics", JSON.stringify(mediaSnapshot()));
-      addTrackButtons();
-      watchRenderedFrames();
+      setTimeout(() => { addTrackButtons(); watchRenderedFrames(); }, 0);
     };
     if (customElements.get("movi-player")) onPlayerReady();
     else customElements.whenDefined("movi-player").then(() => setTimeout(onPlayerReady, 0)).catch((error) => {
@@ -383,43 +381,7 @@
     }
   };
 
-  // The player builds its chrome once the source is known, so wait for it.
-  if (player) {
-    fallbackTimer = setTimeout(() => { debugLog("player init timeout", "custom element defined but no readiness event observed"); revealFallback(); }, PLAYER_FALLBACK_DELAY_MS);
-    player.addEventListener("loadedmetadata", addTrackButtons);
-    const onPlayable = () => {
-      if (fallbackTimer !== null) {
-        clearTimeout(fallbackTimer);
-        fallbackTimer = null;
-      }
-      playbackFailed = false;
-      player.hidden = false;
-      if (playerFallback) playerFallback.hidden = true;
-      debugLog("playback ready");
-    };
-    player.addEventListener("canplay", onPlayable);
-    player.addEventListener("playing", onPlayable);
-    const onPlayerReady = () => {
-      debugLog("custom element ready", "movi-player version=" + (player.version || "unknown"));
-      if (fallbackTimer !== null) clearTimeout(fallbackTimer);
-      // Registration is not proof that media can play; wait for canplay/playing.
-      fallbackTimer = setTimeout(() => {
-        if (!playbackFailed) {
-          playbackFailed = true;
-          debugLog("playback startup timeout", PLAYER_FALLBACK_DELAY_MS + "ms without canplay");
-          revealFallback();
-        }
-      }, PLAYER_FALLBACK_DELAY_MS);
-      if (playbackFailed) revealFallback();
-      else {
-        player.hidden = false;
-        if (playerFallback) playerFallback.hidden = true;
-      }
-      addTrackButtons();
-    };
-    if (customElements.get("movi-player")) onPlayerReady();
-    else customElements.whenDefined("movi-player").then(() => setTimeout(onPlayerReady, 0)).catch((error) => debugLog("custom element registration failed", error && error.message));
-  }
+  player?.addEventListener("loadedmetadata", addTrackButtons);
 
   // ── External players ─────────────────────────────────────────────────────
   /** Removes the player groups (and OS-specific links) that do not apply here. */
