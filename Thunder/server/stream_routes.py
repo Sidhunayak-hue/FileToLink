@@ -976,8 +976,13 @@ async def _deliver_media(
 
 @routes.get("/api/v1/media-info/{secure_hash:[0-9a-f]{20}}")
 async def canonical_media_info(request: web.Request):
-    """Return codec IDs after reading at most 8 MiB from Telegram, never the whole file."""
-    from Thunder.utils.media_probe import probe_matroska
+    """Return codec IDs using at most 18 MiB of bounded Telegram byte ranges."""
+    from Thunder.utils.media_probe import locate_tracks_seek_position, probe_matroska
+
+    prefix_limit = 8 * 1024 * 1024
+    fallback_limit = 16 * 1024 * 1024
+    tracks_limit = 1024 * 1024
+    total_probe_limit = 18 * 1024 * 1024
 
     try:
         secure_hash = validate_public_hash(request.match_info["secure_hash"])
@@ -987,9 +992,53 @@ async def canonical_media_info(request: web.Request):
         media_id = int(record["canonical_message_id"])
         lease = _ClientLease(media_id)
         try:
-            target = await lease.current_streamer.get_message(media_id, FloodBudget())
-            prefix = await lease.current_streamer.read_prefix(target, max_bytes=8 * 1024 * 1024)
-            result = probe_matroska(prefix, max_bytes=8 * 1024 * 1024)
+            streamer = lease.current_streamer
+            target = await streamer.get_message(media_id, FloodBudget())
+            prefix = await streamer.read_prefix(target, max_bytes=prefix_limit)
+            total_read = len(prefix)
+            seek_offset = locate_tracks_seek_position(prefix)
+            fallback_reason = None
+
+            if seek_offset is None and len(prefix) == prefix_limit:
+                # SeekHead may itself be beyond the initial prefix. Extend the
+                # contiguous scan once, keeping the aggregate budget explicit.
+                extra = await streamer.read_range(
+                    target, prefix_limit, fallback_limit - prefix_limit,
+                    max_bytes=fallback_limit - prefix_limit,
+                )
+                prefix += extra
+                total_read += len(extra)
+                seek_offset = locate_tracks_seek_position(prefix)
+                if seek_offset is None:
+                    fallback_reason = (
+                        "SeekHead/Tracks location not found within the 16 MiB "
+                        "bounded prefix; file may omit SeekHead or place it later"
+                    )
+
+            tracks_data = None
+            if seek_offset is not None:
+                if seek_offset < 0 or seek_offset >= int(record.get("file_size") or 0):
+                    fallback_reason = "SeekHead Tracks offset is outside the reported file size"
+                    seek_offset = None
+                else:
+                    tracks_data = await streamer.read_range(
+                        target, seek_offset, tracks_limit, max_bytes=tracks_limit
+                    )
+                    # Telegram GetFile returns aligned 1 MiB chunks. A non-aligned
+                    # SeekPosition can therefore consume up to one extra chunk.
+                    aligned = seek_offset - (seek_offset % (1024 * 1024))
+                    fetched = min(
+                        int(record.get("file_size") or 0) - aligned,
+                        ((seek_offset - aligned + tracks_limit + (1024 * 1024) - 1)
+                         // (1024 * 1024)) * (1024 * 1024),
+                    )
+                    total_read += fetched
+
+            result = probe_matroska(
+                prefix, max_bytes=total_probe_limit, tracks_data=tracks_data,
+                total_probe_bytes=total_read, seek_offset=seek_offset,
+                fallback_reason=fallback_reason,
+            )
             result.update({
                 "file_name": record.get("file_name"),
                 "file_size": int(record.get("file_size") or 0),

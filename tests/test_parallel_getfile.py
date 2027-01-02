@@ -279,3 +279,84 @@ def test_matroska_probe_respects_prefix_limit_and_reports_missing_tracks():
     assert parsed["probe_bytes"] == 16
     assert parsed["probe_limit_bytes"] == 16
     assert parsed["tracks_found"] is False
+
+
+def _ebml_vint_size(value: int) -> bytes:
+    if value < 127:
+        return bytes([0x80 | value])
+    if value < (1 << 14) - 1:
+        return bytes([0x40 | (value >> 8), value & 0xFF])
+    return bytes([0x10 | (value >> 24), (value >> 16) & 0xFF,
+                  (value >> 8) & 0xFF, value & 0xFF])
+
+
+def test_matroska_probe_uses_seekhead_for_tracks_beyond_initial_prefix():
+    from Thunder.utils.media_probe import locate_tracks_seek_position, probe_matroska
+
+    def text_element(element_id, value):
+        return _ebml_element(element_id, value.encode())
+
+    def uint_element(element_id, value):
+        raw = value.to_bytes(max(1, (value.bit_length() + 7) // 8), "big")
+        return _ebml_element(element_id, raw)
+
+    track = _ebml_element(
+        b"\xae",
+        uint_element(b"\x83", 1) + text_element(b"\x86", "V_MPEGH/ISO/HEVC"),
+    )
+    tracks = _ebml_element(b"\x16\x54\xae\x6b", track)
+    # SeekPosition is relative to the first byte of Segment payload.
+    void_payload_size = 8 * MB
+    void_header = b"\xec" + _ebml_vint_size(void_payload_size)
+    seek_position = 0
+    for _ in range(3):
+        seek = _ebml_element(
+            b"\x4d\xbb",
+            _ebml_element(b"\x53\xab", b"\x16\x54\xae\x6b")
+            + uint_element(b"\x53\xac", seek_position),
+        )
+        seek_head = _ebml_element(b"\x11\x4d\x9b\x74", seek)
+        seek_position = len(seek_head) + len(void_header) + void_payload_size
+    seek = _ebml_element(
+        b"\x4d\xbb",
+        _ebml_element(b"\x53\xab", b"\x16\x54\xae\x6b")
+        + uint_element(b"\x53\xac", seek_position),
+    )
+    seek_head = _ebml_element(b"\x11\x4d\x9b\x74", seek)
+    segment_payload = seek_head + void_header + (b"\x00" * void_payload_size) + tracks
+    segment = b"\x18\x53\x80\x67" + _ebml_vint_size(len(segment_payload)) + segment_payload
+    file_bytes = _ebml_element(b"\x1a\x45\xdf\xa3", b"") + segment
+
+    prefix = file_bytes[:8 * MB]
+    absolute_tracks_offset = locate_tracks_seek_position(prefix)
+    segment_payload_start = len(file_bytes) - len(segment_payload)
+    assert absolute_tracks_offset == segment_payload_start + len(seek_head) + len(void_header) + void_payload_size
+
+    ranged_tracks = file_bytes[absolute_tracks_offset:absolute_tracks_offset + 1024 * 1024]
+    parsed = probe_matroska(
+        prefix, max_bytes=16 * MB, tracks_data=ranged_tracks,
+        total_probe_bytes=len(prefix) + len(ranged_tracks),
+        seek_offset=absolute_tracks_offset,
+    )
+    assert parsed["tracks_found"] is True
+    assert parsed["video"][0]["codec_id"] == "V_MPEGH/ISO/HEVC"
+    assert parsed["probe_bytes"] <= 17 * MB
+
+
+async def test_read_range_fetches_only_requested_offset_and_length():
+    client = DirectClient()
+    streamer = make_streamer(client)
+    data = await streamer.read_range(
+        await streamer.get_message(42), offset=2 * CHUNK_SIZE,
+        length=CHUNK_SIZE, max_bytes=CHUNK_SIZE,
+    )
+    assert data == bytes([2]) * CHUNK_SIZE
+    assert set(client.session.offsets) == {2 * CHUNK_SIZE}
+
+    client.session.offsets.clear()
+    unaligned = await streamer.read_range(
+        await streamer.get_message(42), offset=2 * CHUNK_SIZE + 123,
+        length=500, max_bytes=500,
+    )
+    assert unaligned == bytes([2]) * 500
+    assert set(client.session.offsets) == {2 * CHUNK_SIZE}
