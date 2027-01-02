@@ -5,13 +5,14 @@ offset and every attempt shares one FloodBudget across the fetches it triggers.
 """
 
 import asyncio
+import os
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from typing import Any
 
-from pyrogram import Client
+from pyrogram import Client, raw
 from pyrogram.errors import (
     FileReferenceEmpty,
     FileReferenceExpired,
@@ -20,6 +21,7 @@ from pyrogram.errors import (
     FloodWait,
     RPCError,
 )
+from pyrogram.file_id import FileId, FileType
 from pyrogram.types import Message
 
 from Thunder.server.exceptions import FileNotFound, StreamRetryable, StreamThrottled
@@ -41,6 +43,44 @@ from Thunder.vars import Var
 
 # Must match the 1 MiB chunk stream_media() reads; stream_routes slices with it.
 CHUNK_SIZE = 1024 * 1024
+
+def _positive_env_int(name: str, default: int, maximum: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        logger.warning("%s must be an integer; using %s", name, default)
+        return default
+    return max(1, min(value, maximum))
+
+
+STREAM_MAX_ACTIVE_FETCHES = _positive_env_int("STREAM_MAX_ACTIVE_FETCHES", 8, 64)
+STREAM_PREFETCH = min(
+    _positive_env_int("STREAM_PREFETCH", 2, 8),
+    STREAM_MAX_ACTIVE_FETCHES,
+)
+
+
+class DirectFetchUnsupported(Exception):
+    """The direct MTProto path cannot serve this media; use stream_media()."""
+
+
+def _file_location(file_id: FileId):
+    if file_id.file_type == FileType.PHOTO:
+        return raw.types.InputPhotoFileLocation(
+            id=file_id.media_id,
+            access_hash=file_id.access_hash,
+            file_reference=file_id.file_reference,
+            thumb_size=file_id.thumbnail_size,
+        )
+    if file_id.file_type in (FileType.CHAT_PHOTO, FileType.THUMBNAIL):
+        raise DirectFetchUnsupported("unsupported photo location")
+    return raw.types.InputDocumentFileLocation(
+        id=file_id.media_id,
+        access_hash=file_id.access_hash,
+        file_reference=file_id.file_reference,
+        thumb_size=file_id.thumbnail_size,
+    )
+
 MAX_FILE_REF_RETRIES = 2
 STREAM_CHUNK_IDLE_TIMEOUT_SECONDS = 45
 MAX_STREAM_STALL_RETRIES = 2
@@ -80,6 +120,7 @@ class ByteStreamer:
         '_eviction_seq',
         '_evicted_floor',
         '_active_fetches',
+        '_getfile_semaphore',
     )
 
     def __init__(self, client: Client) -> None:
@@ -90,6 +131,8 @@ class ByteStreamer:
         self._eviction_seq = 0
         self._evicted_floor = 0
         self._active_fetches: dict[int, int] = {}
+        # Shared by every HTTP stream using this Telegram client.
+        self._getfile_semaphore = asyncio.Semaphore(STREAM_MAX_ACTIVE_FETCHES)
 
     def _message_generation(self, message_id: int) -> int:
         return self._cache_generations.get(message_id, self._evicted_floor)
@@ -165,6 +208,103 @@ class ByteStreamer:
             else:
                 self._active_fetches[message_id] = remaining
 
+    async def _get_file_chunk(self, session, location, offset: int) -> bytes:
+        async with self._getfile_semaphore:
+            result = await session.invoke(
+                raw.functions.upload.GetFile(
+                    location=location,
+                    offset=offset,
+                    limit=CHUNK_SIZE,
+                ),
+                sleep_threshold=0,
+            )
+        if isinstance(result, raw.types.upload.File):
+            return result.bytes
+        # CDN redirects and other response variants are handled by stream_media().
+        raise DirectFetchUnsupported(type(result).__name__)
+
+    async def _direct_chunks(
+        self,
+        target: Message,
+        chunk_offset: int,
+        chunk_limit: int,
+    ) -> AsyncGenerator[bytes]:
+        media = get_media(target)
+        if media is None or not getattr(media, "file_id", None):
+            raise DirectFetchUnsupported("media has no Telegram file_id")
+
+        file_id = FileId.decode(media.file_id)
+        location = _file_location(file_id)
+        get_session = getattr(self.client, "get_session", None)
+        if get_session is None:
+            raise DirectFetchUnsupported("client has no media-session API")
+
+        session = await get_session(file_id.dc_id, is_media=True)
+        file_size = int(getattr(media, "file_size", 0) or 0)
+        last_chunk = (file_size + CHUNK_SIZE - 1) // CHUNK_SIZE if file_size else None
+        stop = chunk_offset + chunk_limit if chunk_limit else last_chunk
+        if stop is not None and last_chunk is not None:
+            stop = min(stop, last_chunk)
+
+        pending: deque[asyncio.Task[bytes]] = deque()
+        next_chunk = chunk_offset
+
+        def fill_queue() -> None:
+            nonlocal next_chunk
+            while len(pending) < STREAM_PREFETCH and (stop is None or next_chunk < stop):
+                pending.append(asyncio.create_task(
+                    self._get_file_chunk(session, location, next_chunk * CHUNK_SIZE)
+                ))
+                next_chunk += 1
+
+        try:
+            fill_queue()
+            while pending:
+                # Keep the task in the deque until it completes so cancellation
+                # while awaiting it is also handled by the finally block.
+                task = pending[0]
+                data = await task
+                pending.popleft()
+                if not data:
+                    return
+                yield data
+                if len(data) < CHUNK_SIZE:
+                    return
+                fill_queue()
+        finally:
+            for task in pending:
+                if not task.done():
+                    task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+
+    async def _media_chunks(
+        self,
+        target: Message,
+        chunk_offset: int,
+        chunk_limit: int,
+    ) -> AsyncGenerator[bytes]:
+        direct_started = False
+        try:
+            async with aclosing(
+                self._direct_chunks(target, chunk_offset, chunk_limit)
+            ) as direct:
+                async for chunk in direct:
+                    direct_started = True
+                    yield chunk
+            return
+        except DirectFetchUnsupported as error:
+            if direct_started:
+                # Never splice bytes from two independent transfer implementations.
+                raise
+            logger.debug("Direct GetFile unavailable; using stream_media(): %s", error)
+
+        async with aclosing(
+            self.client.stream_media(target, offset=chunk_offset, limit=chunk_limit)
+        ) as stream:
+            async for chunk in stream:
+                yield chunk
+
     async def stream_file(
         self,
         media_ref: int | Message,
@@ -198,7 +338,7 @@ class ByteStreamer:
             yielded_chunks = 0
             try:
                 async with aclosing(
-                    self.client.stream_media(target, offset=chunk_offset, limit=chunk_limit)
+                    self._media_chunks(target, chunk_offset, chunk_limit)
                 ) as stream:
                     while True:
                         try:
@@ -269,6 +409,21 @@ class ByteStreamer:
                 break
 
         raise FileNotFound(f"Unable to stream file: {last_error}") from last_error
+
+    async def read_prefix(self, message: Message, max_bytes: int = 8 * 1024 * 1024) -> bytes:
+        """Read a strictly bounded file prefix using Telegram byte-range streaming."""
+        if max_bytes < 1:
+            raise ValueError("max_bytes must be positive")
+        bounded = min(max_bytes, 8 * 1024 * 1024)
+        chunks = []
+        remaining = bounded
+        async for chunk in self.stream_file(message, offset=0, limit=bounded):
+            piece = chunk[:remaining]
+            chunks.append(piece)
+            remaining -= len(piece)
+            if remaining <= 0:
+                break
+        return b"".join(chunks)
 
     def get_file_info_sync(self, message: Message) -> dict[str, Any]:
         media = get_media(message)
