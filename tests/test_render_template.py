@@ -266,3 +266,24 @@ async def test_player_waits_for_a_rendered_frame_and_reports_decoder_diagnostics
     assert "playerFallbackMessage" in source
     assert "HEVC profile" in source
     assert 'setAttribute("sw", "true")' in source
+
+
+async def test_canonical_video_page_exposes_opt_in_hls_fallback_url():
+    page = await render_template.render_media_page(
+        "clip.mkv",
+        URL_WITH_AMPERSAND,
+        mime_type="video/x-matroska",
+        hls_url="https://example.invalid/hls/" + "a" * 20 + "/master.m3u8",
+    )
+    config = _config_blob(page)
+    assert config["hlsUrl"] == "https://example.invalid/hls/" + "a" * 20 + "/master.m3u8"
+    assert "Play iPhone-compatible HLS" in page
+    assert 'id="compatibleHlsPlayer"' in page
+
+
+async def test_noncanonical_page_does_not_offer_hls_fallback():
+    page = await render_template.render_media_page(
+        "clip.mkv", URL_WITH_AMPERSAND, mime_type="video/x-matroska"
+    )
+    assert _config_blob(page)["hlsUrl"] == ""
+    assert "Play iPhone-compatible HLS" not in page
