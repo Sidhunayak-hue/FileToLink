@@ -417,15 +417,20 @@ class ByteStreamer:
         if offset < 0 or length < 1 or max_bytes < 1:
             raise ValueError("offset must be non-negative and length/max_bytes positive")
         bounded = min(length, max_bytes, 8 * 1024 * 1024)
+        aligned_offset = offset - (offset % CHUNK_SIZE)
+        skip = offset - aligned_offset
+        fetch_limit = min(8 * 1024 * 1024, bounded + skip)
         chunks = []
-        remaining = bounded
-        async for chunk in self.stream_file(message, offset=offset, limit=bounded):
+        remaining = fetch_limit
+        async for chunk in self.stream_file(
+            message, offset=aligned_offset, limit=fetch_limit
+        ):
             piece = chunk[:remaining]
             chunks.append(piece)
             remaining -= len(piece)
             if remaining <= 0:
                 break
-        return b"".join(chunks)
+        return b"".join(chunks)[skip:skip + bounded]
 
     async def read_prefix(self, message: Message, max_bytes: int = 8 * 1024 * 1024) -> bytes:
         """Read a strictly bounded file prefix using Telegram byte-range streaming."""
