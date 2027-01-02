@@ -127,9 +127,13 @@ async def test_non_media_page_offers_a_download():
 async def test_player_is_configured_for_mkv_playback():
     page = await render_template.render_media_page("clip.mkv", URL_WITH_AMPERSAND, mime_type="video/x-matroska")
 
-    # fallback="native" is what keeps an unreadable source from dead-ending.
+    # MKV/HEVC: hardware first, software fallback when the browser cannot decode.
+    assert 'sw="auto"' in page
+    assert 'buffersize="64"' in page
+    # Native fallback remains for source-read failures (for example, range/CORS).
     assert 'fallback="native"' in page
     assert "controls" in page
+    assert "Open in external player" in page
 
 
 @pytest.mark.parametrize(
@@ -237,3 +241,12 @@ async def test_non_media_page_does_not_load_external_player_module():
     )
     assert 'id="moviPlayerScript"' not in page
     assert "playerFallback" not in page
+
+async def test_player_has_bounded_startup_fallback_and_clears_it_on_playable_data():
+    """A registered custom element must not leave unsupported media loading forever."""
+    source = (TEMPLATE_DIR / "player.js").read_text(encoding="utf-8")
+    assert "PLAYER_FALLBACK_DELAY_MS = 20000" in source
+    assert 'player.addEventListener("canplay", onPlayable)' in source
+    assert 'player.addEventListener("playing", onPlayable)' in source
+    assert "playback startup timeout" in source
+    assert 'getElementById("openExternalPlayer")' in source

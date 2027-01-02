@@ -71,10 +71,11 @@
             <div class="screen">
                 {% if is_video or is_audio %}
                 <movi-player id="player" src="{{ stream_url }}" title="{{ file_name }}"
-                             controls playsinline fallback="native"
+                             controls playsinline sw="auto" buffersize="64" fallback="native"
                              theme="dark" themecolor="#ff5533"></movi-player>
-                <div class="player-fallback" id="playerFallback" role="status" aria-live="polite" hidden>
-                    <p>Inline playback could not load. You can still download the file.</p>
+                <div class="player-fallback" id="playerFallback" role="status" aria-live="assertive" hidden>
+                    <p id="playerFallbackMessage">Inline playback could not start in this browser. Try an external player.</p>
+                    <button type="button" class="cmd-btn" id="openExternalPlayer">Open in external player</button>
                     <a class="cmd-btn primary" href="{{ download_url }}" download="{{ file_name }}">Download</a>
                 </div>
                 {% elif is_image %}
