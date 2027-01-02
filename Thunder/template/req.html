@@ -71,7 +71,7 @@
             <div class="screen">
                 {% if is_video or is_audio %}
                 <movi-player id="player" src="{{ stream_url }}" title="{{ file_name }}"
-                             controls playsinline fallback="native"
+                             controls playsinline sw="auto" fallback="native"
                              theme="dark" themecolor="#ff5533"></movi-player>
                 <div class="player-fallback" id="playerFallback" role="status" aria-live="polite" hidden>
                     <p>Inline playback could not load. You can still download the file.</p>
