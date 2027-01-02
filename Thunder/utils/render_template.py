@@ -91,6 +91,7 @@ async def render_media_page(
     *,
     mime_type: str = "application/octet-stream",
     file_size: int = 0,
+    hls_url: str | None = None,
 ) -> str:
     """Render one player page; stream_url must be encoded with ?disposition=inline."""
     normalized = (mime_type or "application/octet-stream").strip().lower()
@@ -111,6 +112,7 @@ async def render_media_page(
         repo_url=REPO_URL,
         logo_url=LOGO_URL,
         asset_version=ASSET_VERSION,
+        hls_url=(hls_url or "") if kind == "video" else "",
     )
 
 

@@ -15,6 +15,8 @@
 
   const player = document.getElementById("player");
   const playerFallback = document.getElementById("playerFallback");
+  const compatibleHlsPlayer = document.getElementById("compatibleHlsPlayer");
+  const playCompatibleHls = document.getElementById("playCompatibleHls");
 
   // Opt-in browser diagnostics: append ?debug=1 to the player page.
   // Never include stream URLs, filenames, tokens, or request headers in this panel.
@@ -317,6 +319,44 @@
       revealFallback("The playback component could not initialize. Try an external player.");
     });
   }
+
+  // ── On-demand iPhone-compatible HLS ──────────────────────────────────────
+  playCompatibleHls?.addEventListener("click", async () => {
+    if (!compatibleHlsPlayer || !config.hlsUrl) return;
+    playCompatibleHls.disabled = true;
+    playCompatibleHls.textContent = "Preparing compatible stream…";
+    debugLog("HLS fallback requested", "server-side H.264/AAC transcode; original remains untouched");
+    if (player) player.hidden = true;
+    if (playerFallback) playerFallback.hidden = true;
+    compatibleHlsPlayer.hidden = false;
+    compatibleHlsPlayer.src = config.hlsUrl;
+    compatibleHlsPlayer.load();
+    try {
+      await compatibleHlsPlayer.play();
+      debugLog("HLS playback started", "native HLS media element");
+    } catch (error) {
+      debugLog("HLS play rejected", error?.message || String(error));
+      playCompatibleHls.disabled = false;
+      playCompatibleHls.textContent = "Retry iPhone-compatible HLS";
+      if (playerFallback) playerFallback.hidden = false;
+      compatibleHlsPlayer.hidden = true;
+      showToast("The compatible stream is preparing. Tap retry in a few seconds.", "error");
+    }
+  });
+  compatibleHlsPlayer?.addEventListener("error", () => {
+    const error = compatibleHlsPlayer.error;
+    debugLog("HLS media error", error ? "code=" + error.code + " message=" + (error.message || "") : "unknown");
+    if (playCompatibleHls) {
+      playCompatibleHls.disabled = false;
+      playCompatibleHls.textContent = "Retry iPhone-compatible HLS";
+    }
+    if (playerFallback) playerFallback.hidden = false;
+    compatibleHlsPlayer.hidden = true;
+    showToast("Compatible HLS playback failed. Try an external player.", "error");
+  });
+  compatibleHlsPlayer?.addEventListener("playing", () => {
+    debugLog("HLS first playback", "native HLS video element entered playing state");
+  });
 
   // ── Track buttons ────────────────────────────────────────────────────────
   /**

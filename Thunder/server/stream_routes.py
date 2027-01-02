@@ -847,6 +847,7 @@ async def canonical_media_preview(request: web.Request):
             f"{src}?disposition=inline",
             mime_type=file_record.get("mime_type") or "application/octet-stream",
             file_size=int(file_record.get("file_size") or 0),
+            hls_url=f"{Var.URL.rstrip('/')}/hls/{secure_hash}/master.m3u8",
         )
 
         response = web.Response(
