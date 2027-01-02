@@ -301,31 +301,31 @@ def test_matroska_probe_uses_seekhead_for_tracks_beyond_initial_prefix():
         return _ebml_element(element_id, raw)
 
     track = _ebml_element(
-        b"\\xae",
-        uint_element(b"\\x83", 1) + text_element(b"\\x86", "V_MPEGH/ISO/HEVC"),
+        b"\xae",
+        uint_element(b"\x83", 1) + text_element(b"\x86", "V_MPEGH/ISO/HEVC"),
     )
-    tracks = _ebml_element(b"\\x16\\x54\\xae\\x6b", track)
+    tracks = _ebml_element(b"\x16\x54\xae\x6b", track)
     # SeekPosition is relative to the first byte of Segment payload.
     void_payload_size = 8 * MB
-    void_header = b"\\xec" + _ebml_vint_size(void_payload_size)
+    void_header = b"\xec" + _ebml_vint_size(void_payload_size)
     seek_position = 0
     for _ in range(3):
         seek = _ebml_element(
-            b"\\x4d\\xbb",
-            _ebml_element(b"\\x53\\xab", b"\\x16\\x54\\xae\\x6b")
-            + uint_element(b"\\x53\\xac", seek_position),
+            b"\x4d\xbb",
+            _ebml_element(b"\x53\xab", b"\x16\x54\xae\x6b")
+            + uint_element(b"\x53\xac", seek_position),
         )
-        seek_head = _ebml_element(b"\\x11\\x4d\\x9b\\x74", seek)
+        seek_head = _ebml_element(b"\x11\x4d\x9b\x74", seek)
         seek_position = len(seek_head) + len(void_header) + void_payload_size
     seek = _ebml_element(
-        b"\\x4d\\xbb",
-        _ebml_element(b"\\x53\\xab", b"\\x16\\x54\\xae\\x6b")
-        + uint_element(b"\\x53\\xac", seek_position),
+        b"\x4d\xbb",
+        _ebml_element(b"\x53\xab", b"\x16\x54\xae\x6b")
+        + uint_element(b"\x53\xac", seek_position),
     )
-    seek_head = _ebml_element(b"\\x11\\x4d\\x9b\\x74", seek)
-    segment_payload = seek_head + void_header + (b"\\x00" * void_payload_size) + tracks
-    segment = b"\\x18\\x53\\x80\\x67" + _ebml_vint_size(len(segment_payload)) + segment_payload
-    file_bytes = _ebml_element(b"\\x1a\\x45\\xdf\\xa3", b"") + segment
+    seek_head = _ebml_element(b"\x11\x4d\x9b\x74", seek)
+    segment_payload = seek_head + void_header + (b"\x00" * void_payload_size) + tracks
+    segment = b"\x18\x53\x80\x67" + _ebml_vint_size(len(segment_payload)) + segment_payload
+    file_bytes = _ebml_element(b"\x1a\x45\xdf\xa3", b"") + segment
 
     prefix = file_bytes[:8 * MB]
     absolute_tracks_offset = locate_tracks_seek_position(prefix)
