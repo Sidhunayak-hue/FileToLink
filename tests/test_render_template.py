@@ -247,9 +247,9 @@ async def test_player_has_bounded_startup_fallback_and_clears_it_on_playable_dat
     """A registered custom element must not leave unsupported media loading forever."""
     source = (TEMPLATE_DIR / "player.js").read_text(encoding="utf-8")
     assert "PLAYER_FALLBACK_DELAY_MS = 20000" in source
-    assert 'player.addEventListener("canplay", onPlayable)' in source
-    assert 'player.addEventListener("playing", onPlayable)' in source
-    assert "playback startup timeout" in source
+    assert 'player.addEventListener("canplay", onPlayable)' not in source
+    assert "first-frame startup timeout" in source
+    assert "requestVideoFrameCallback" in source
     assert 'getElementById("openExternalPlayer")' in source
 
 
