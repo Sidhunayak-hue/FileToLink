@@ -118,7 +118,7 @@ def _parse_tracks(data: bytes) -> dict[str, Any]:
     return result
 
 
-def locate_tracks_seek_position(prefix: bytes) -> int | None:
+def _locate_tracks_seek_position(prefix: bytes) -> int | None:
     """Return absolute file offset of Tracks using Segment-relative SeekPosition."""
     if not prefix.startswith(EBML_ID):
         return None
@@ -158,6 +158,15 @@ def locate_tracks_seek_position(prefix: bytes) -> int | None:
             return None
         pos = end
     return None
+
+
+def locate_tracks_seek_position(prefix: bytes) -> int | None:
+    """Return a SeekHead Tracks offset, or None when the bounded prefix is insufficient."""
+    try:
+        return _locate_tracks_seek_position(prefix)
+    except EBMLParseError:
+        # A truncated/malformed SeekHead is an inconclusive probe, not a server error.
+        return None
 
 
 def probe_matroska(prefix: bytes, *, max_bytes: int = 8 * 1024 * 1024,
