@@ -128,19 +128,40 @@
   let firstFrameRendered = false;
   let videoElement = null;
 
-  const getVideoElement = () => {
-    if (videoElement?.isConnected) return videoElement;
-    videoElement = player?.shadowRoot?.querySelector("video") || null;
-    return videoElement;
-  };
+  // Movi's custom element proxies the HTMLVideoElement API while rendering
+  // its normal (non-HLS) path to canvas; inspect the element, not shadow DOM.
+  const getVideoElement = () => player;
   const frameCount = (video) => {
     if (!video) return 0;
     const quality = typeof video.getVideoPlaybackQuality === "function" ? video.getVideoPlaybackQuality() : null;
     return Number(quality?.totalVideoFrames || video.webkitDecodedFrameCount || 0);
   };
+  const safeMediaInfo = () => {
+    try {
+      return player?.player?.getMediaInfo?.() || "not available yet";
+    } catch (error) {
+      return "media info error: " + (error?.message || String(error));
+    }
+  };
+  const safeStats = () => {
+    try {
+      return player?.player?.getStats?.() || "not available";
+    } catch {
+      return "not available";
+    }
+  };
   const mediaSnapshot = () => {
     const video = getVideoElement();
-    const error = video?.error || player?.error;
+    const error = video?.error;
+    const core = player?.player;
+    let softwareDecoder = "unknown";
+    try {
+      if (typeof core?.isSoftwareDecoding === "function") {
+        softwareDecoder = core.isSoftwareDecoding() ? "software (FFmpeg/WASM)" : "hardware/WebCodecs or pending";
+      }
+    } catch {
+      softwareDecoder = "query failed";
+    }
     return {
       videoFound: Boolean(video),
       dimensions: video ? video.videoWidth + "x" + video.videoHeight : "unavailable",
@@ -149,7 +170,9 @@
       currentTime: Number.isFinite(video?.currentTime) ? video.currentTime.toFixed(2) : "unavailable",
       frameCount: frameCount(video),
       mediaError: error ? "code=" + error.code + (error.message ? " " + error.message : "") : "none",
-      decoderMode: player?.decoderMode || player?.decodeMode || "not exposed by movi-player",
+      decoderMode: softwareDecoder,
+      mediaInfo: safeMediaInfo(),
+      stats: safeStats(),
     };
   };
   const revealFallback = (reason = "No video frame was rendered in this browser.") => {
@@ -177,7 +200,7 @@
       return;
     }
     const initialCount = frameCount(video);
-    if (initialCount > 0) markFirstFrame("decoded frame counter=" + initialCount);
+    if (initialCount > 0) debugLog("decoded frames already available", String(initialCount));
     if (typeof video.requestVideoFrameCallback === "function") {
       const onFrame = (_now, metadata) => {
         markFirstFrame("requestVideoFrameCallback presentedFrames=" + (metadata?.presentedFrames ?? "unknown"));
@@ -189,7 +212,7 @@
       }
       debugLog("frame observer", "requestVideoFrameCallback available");
     } else {
-      debugLog("frame observer", "requestVideoFrameCallback unavailable; using decoded-frame counters");
+      debugLog("frame observer", "requestVideoFrameCallback unavailable; decoded-frame counter is diagnostic only");
       const poll = () => {
         if (!video.isConnected || firstFrameRendered) return;
         const count = frameCount(video);
@@ -285,7 +308,7 @@
     }, PLAYER_FALLBACK_DELAY_MS);
     player.addEventListener("loadedmetadata", addTrackButtons);
     const onPlayerReady = () => {
-      debugLog("custom element ready", "movi-player version=" + (player.version || "unknown"));
+      debugLog("custom element ready", "movi-player version=" + (player.version || "unknown"));\n      try { if (playerDebug) localStorage.setItem("movi-debug", "true"); } catch { /* storage may be blocked */ }
       debugLog("decoder diagnostics", JSON.stringify(mediaSnapshot()));
       addTrackButtons();
       watchRenderedFrames();
