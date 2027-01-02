@@ -2,11 +2,9 @@
 import asyncio
 from typing import cast
 
-import pytest
 from pyrogram import raw
 from pyrogram.client import Client
 from pyrogram.errors import FloodWait
-from pyrogram.types import Message
 
 from Thunder.utils import flood_wait
 from Thunder.utils.custom_dl import CHUNK_SIZE, ByteStreamer
