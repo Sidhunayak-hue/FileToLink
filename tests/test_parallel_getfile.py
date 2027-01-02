@@ -329,7 +329,8 @@ def test_matroska_probe_uses_seekhead_for_tracks_beyond_initial_prefix():
 
     prefix = file_bytes[:8 * MB]
     absolute_tracks_offset = locate_tracks_seek_position(prefix)
-    assert absolute_tracks_offset == len(_ebml_element(b"\\x1a\\x45\\xdf\\xa3", b"")) + 4 + len(seek_head) + len(void_header) + void_payload_size
+    segment_payload_start = len(file_bytes) - len(segment_payload)
+    assert absolute_tracks_offset == segment_payload_start + len(seek_head) + len(void_header) + void_payload_size
 
     ranged_tracks = file_bytes[absolute_tracks_offset:absolute_tracks_offset + 1024 * 1024]
     parsed = probe_matroska(
