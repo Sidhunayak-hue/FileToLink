@@ -139,8 +139,6 @@
   player?.addEventListener("error", () => {
     const mediaError = player.error;
     debugLog("media error", mediaError ? "code=" + mediaError.code + " message=" + (mediaError.message || "") : "no MediaError details");
-    playbackFailed = true;
-    revealFallback();
     showToast("Playback failed. Try an external player below.", "error");
   });
   player?.addEventListener("errordisplay", (event) => {
