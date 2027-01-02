@@ -976,12 +976,13 @@ async def _deliver_media(
 
 @routes.get("/api/v1/media-info/{secure_hash:[0-9a-f]{20}}")
 async def canonical_media_info(request: web.Request):
-    """Return codec IDs using at most 17 MiB of bounded Telegram byte ranges."""
+    """Return codec IDs using at most 18 MiB of bounded Telegram byte ranges."""
     from Thunder.utils.media_probe import locate_tracks_seek_position, probe_matroska
 
     prefix_limit = 8 * 1024 * 1024
     fallback_limit = 16 * 1024 * 1024
     tracks_limit = 1024 * 1024
+    total_probe_limit = 18 * 1024 * 1024
 
     try:
         secure_hash = validate_public_hash(request.match_info["secure_hash"])
@@ -1023,10 +1024,18 @@ async def canonical_media_info(request: web.Request):
                     tracks_data = await streamer.read_range(
                         target, seek_offset, tracks_limit, max_bytes=tracks_limit
                     )
-                    total_read += len(tracks_data)
+                    # Telegram GetFile returns aligned 1 MiB chunks. A non-aligned
+                    # SeekPosition can therefore consume up to one extra chunk.
+                    aligned = seek_offset - (seek_offset % (1024 * 1024))
+                    fetched = min(
+                        int(record.get("file_size") or 0) - aligned,
+                        ((seek_offset - aligned + tracks_limit + (1024 * 1024) - 1)
+                         // (1024 * 1024)) * (1024 * 1024),
+                    )
+                    total_read += fetched
 
             result = probe_matroska(
-                prefix, max_bytes=fallback_limit, tracks_data=tracks_data,
+                prefix, max_bytes=total_probe_limit, tracks_data=tracks_data,
                 total_probe_bytes=total_read, seek_offset=seek_offset,
                 fallback_reason=fallback_reason,
             )
