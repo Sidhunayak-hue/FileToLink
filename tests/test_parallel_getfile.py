@@ -82,8 +82,7 @@ class FakeMediaSession:
                 except asyncio.CancelledError:
                     self.cancelled.set()
                     raise
-            if offset == 0:
-                await asyncio.sleep(0.02)
+            await asyncio.sleep(0.02 if offset == 0 else 0.005)
             if offset in self.flood_offsets and offset not in self.flooded:
                 self.flooded.add(offset)
                 raise FloodWait(value=1)
