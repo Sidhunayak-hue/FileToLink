@@ -191,14 +191,19 @@ def probe_matroska(prefix: bytes, *, max_bytes: int = 8 * 1024 * 1024,
                 element_id, payload, size, unknown = _header(data, pos)
                 end = len(data) if unknown else payload + size
                 if element_id == SEGMENT_ID:
-                    if end > len(data):
-                        raise EBMLParseError("Segment is outside the bounded prefix")
-                    for child_id, cstart, cend in _children(data, payload, end):
+                    segment_end = len(data) if unknown else min(len(data), end)
+                    child = payload
+                    while child < segment_end:
+                        child_id, child_payload, child_size, child_unknown = _header(data, child)
+                        child_end = segment_end if child_unknown else child_payload + child_size
+                        if child_end > len(data):
+                            break
                         if child_id == TRACKS_ID:
-                            result.update(_parse_tracks(data[cstart - len(TRACKS_ID) - 1:cend]))
+                            result.update(_parse_tracks(data[child:child_end]))
                             result["tracks_found"] = True
                             result["complete"] = True
                             break
+                        child = child_end
                     break
                 if unknown or end > len(data):
                     break
