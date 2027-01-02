@@ -6,8 +6,6 @@ import re
 import shutil
 import time
 from pathlib import Path
-from urllib.parse import quote
-
 from aiohttp import web
 
 from Thunder.utils.bot_utils import quote_media_name
@@ -102,7 +100,6 @@ async def _ensure_job(secure_hash: str) -> dict:
             "directory": output_dir,
             "last_access": time.monotonic(),
             "started_at": time.monotonic(),
-            "file_size": int(record.get("file_size") or 0),
         }
         _JOBS[secure_hash] = job
         logger.info("Started on-demand H.264/AAC HLS fallback for %s", secure_hash)
