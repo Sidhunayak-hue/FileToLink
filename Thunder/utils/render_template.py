@@ -113,6 +113,7 @@ async def render_media_page(
         logo_url=LOGO_URL,
         asset_version=ASSET_VERSION,
         hls_url=hls_url or "",
+        hls_url=hls_url or "",
     )
 
 
