@@ -3,6 +3,7 @@ import asyncio
 import gzip
 import hashlib
 import hmac
+import os
 import re
 import secrets
 import time
