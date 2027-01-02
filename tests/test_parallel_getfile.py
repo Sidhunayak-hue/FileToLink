@@ -182,8 +182,8 @@ async def test_getfile_range_starts_at_correct_chunk_and_limits_fetches():
 async def test_getfile_floodwait_resumes_after_last_yielded_chunk(monkeypatch):
     sleeps = []
 
-    async def fake_sleep(delay):
-        sleeps.append(delay)
+    async def fake_sleep(_error, *, seconds):
+        sleeps.append(seconds)
 
     monkeypatch.setattr(custom_dl, "sleep_flood_wait", fake_sleep)
     client = DirectClient()
