@@ -127,7 +127,10 @@ async def test_non_media_page_offers_a_download():
 async def test_player_is_configured_for_mkv_playback():
     page = await render_template.render_media_page("clip.mkv", URL_WITH_AMPERSAND, mime_type="video/x-matroska")
 
-    # fallback="native" is what keeps an unreadable source from dead-ending.
+    # Movi demuxes MKV itself; sw="auto" enables its software decoder fallback
+    # on devices where WebCodecs hardware decoding cannot handle the source.
+    assert 'sw="auto"' in page
+    # Native fallback remains for source-read failures (for example, no CORS/range access).
     assert 'fallback="native"' in page
     assert "controls" in page
 
