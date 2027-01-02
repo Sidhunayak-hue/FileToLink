@@ -112,7 +112,7 @@ async def integration_stream_link(request: web.Request):
         ) from e
 
 SECURE_HASH_LENGTH = 6
-MAX_CONCURRENT_PER_CLIENT = 8
+MAX_CONCURRENT_PER_CLIENT = 8  # Per-client HTTP viewer cap; ByteStreamer separately caps GetFile RPCs.
 OVERLOAD_RETRY_AFTER_SECONDS = 2
 RANGE_SPEC_REGEX = re.compile(r"^(?P<start>[0-9]*)-(?P<end>[0-9]*)$")
 PATTERN_HASH_FIRST = re.compile(
