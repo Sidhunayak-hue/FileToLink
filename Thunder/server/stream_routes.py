@@ -818,6 +818,7 @@ async def media_options(request: web.Request):
     })
 
 
+@routes.get(r"/watch/{secure_hash:[0-9a-f]{20}}", allow_head=True)
 @routes.get(r"/watch/f/{secure_hash}/{name:.+}", allow_head=True)
 async def canonical_media_preview(request: web.Request):
     try:
