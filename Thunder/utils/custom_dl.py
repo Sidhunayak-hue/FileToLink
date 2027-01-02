@@ -410,6 +410,21 @@ class ByteStreamer:
 
         raise FileNotFound(f"Unable to stream file: {last_error}") from last_error
 
+    async def read_prefix(self, message: Message, max_bytes: int = 8 * 1024 * 1024) -> bytes:
+        """Read a strictly bounded file prefix using Telegram byte-range streaming."""
+        if max_bytes < 1:
+            raise ValueError("max_bytes must be positive")
+        bounded = min(max_bytes, 8 * 1024 * 1024)
+        chunks = []
+        remaining = bounded
+        async for chunk in self.stream_file(message, offset=0, limit=bounded):
+            piece = chunk[:remaining]
+            chunks.append(piece)
+            remaining -= len(piece)
+            if remaining <= 0:
+                break
+        return b"".join(chunks)
+
     def get_file_info_sync(self, message: Message) -> dict[str, Any]:
         media = get_media(message)
         if not media:
