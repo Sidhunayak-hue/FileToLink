@@ -119,19 +119,107 @@
   }
   themeToggle?.addEventListener("click", toggleTheme);
 
-  // ── Playback failures ────────────────────────────────────────────────────
+  // ── Playback failures and first-frame verification ──────────────────────
   const PLAYER_FALLBACK_DELAY_MS = 20000;
+  const FRAME_STALL_DELAY_MS = 15000;
   let playbackFailed = false;
   let fallbackTimer = null;
-  const revealFallback = () => {
-    if (fallbackTimer !== null) {
-      clearTimeout(fallbackTimer);
-      fallbackTimer = null;
-    }
+  let stallTimer = null;
+  let firstFrameRendered = false;
+  let videoElement = null;
+
+  const getVideoElement = () => {
+    if (videoElement?.isConnected) return videoElement;
+    videoElement = player?.shadowRoot?.querySelector("video") || null;
+    return videoElement;
+  };
+  const frameCount = (video) => {
+    if (!video) return 0;
+    const quality = typeof video.getVideoPlaybackQuality === "function" ? video.getVideoPlaybackQuality() : null;
+    return Number(quality?.totalVideoFrames || video.webkitDecodedFrameCount || 0);
+  };
+  const mediaSnapshot = () => {
+    const video = getVideoElement();
+    const error = video?.error || player?.error;
+    return {
+      videoFound: Boolean(video),
+      dimensions: video ? video.videoWidth + "x" + video.videoHeight : "unavailable",
+      readyState: video?.readyState ?? "unavailable",
+      networkState: video?.networkState ?? "unavailable",
+      currentTime: Number.isFinite(video?.currentTime) ? video.currentTime.toFixed(2) : "unavailable",
+      frameCount: frameCount(video),
+      mediaError: error ? "code=" + error.code + (error.message ? " " + error.message : "") : "none",
+      decoderMode: player?.decoderMode || player?.decodeMode || "not exposed by movi-player",
+    };
+  };
+  const revealFallback = (reason = "No video frame was rendered in this browser.") => {
+    if (fallbackTimer !== null) clearTimeout(fallbackTimer);
+    if (stallTimer !== null) clearTimeout(stallTimer);
+    fallbackTimer = null;
+    stallTimer = null;
     if (player) player.hidden = true;
+    const message = document.getElementById("playerFallbackMessage");
+    if (message) message.textContent = reason;
     if (playerFallback) playerFallback.hidden = false;
+    debugLog("fallback shown", reason);
+  };
+  const markFirstFrame = (source) => {
+    if (firstFrameRendered) return;
+    firstFrameRendered = true;
+    if (fallbackTimer !== null) clearTimeout(fallbackTimer);
+    fallbackTimer = null;
+    debugLog("FIRST VIDEO FRAME RENDERED", source + "; " + JSON.stringify(mediaSnapshot()));
+  };
+  const watchRenderedFrames = () => {
+    const video = getVideoElement();
+    if (!video) {
+      debugLog("video element not exposed", "movi-player shadow root has no accessible video element");
+      return;
+    }
+    const initialCount = frameCount(video);
+    if (initialCount > 0) markFirstFrame("decoded frame counter=" + initialCount);
+    if (typeof video.requestVideoFrameCallback === "function") {
+      const onFrame = (_now, metadata) => {
+        markFirstFrame("requestVideoFrameCallback presentedFrames=" + (metadata?.presentedFrames ?? "unknown"));
+        video.requestVideoFrameCallback(onFrame);
+      };
+      if (!video.__thunderFrameObserver) {
+        video.__thunderFrameObserver = true;
+        video.requestVideoFrameCallback(onFrame);
+      }
+      debugLog("frame observer", "requestVideoFrameCallback available");
+    } else {
+      debugLog("frame observer", "requestVideoFrameCallback unavailable; using decoded-frame counters");
+      const poll = () => {
+        if (!video.isConnected || firstFrameRendered) return;
+        const count = frameCount(video);
+        if (count > 0) markFirstFrame("decoded frame counter=" + count);
+        else setTimeout(poll, 1000);
+      };
+      setTimeout(poll, 1000);
+    }
+  };
+  const startFrameStallWatch = () => {
+    if (stallTimer !== null) clearTimeout(stallTimer);
+    const countAtStart = frameCount(getVideoElement());
+    stallTimer = setTimeout(() => {
+      const video = getVideoElement();
+      const countNow = frameCount(video);
+      if (countNow <= countAtStart && video && !video.paused && !video.ended) {
+        debugLog("frame stall timeout", JSON.stringify(mediaSnapshot()));
+        revealFallback("Playback stopped producing video frames. This browser may not support this HEVC stream; open it in VLC, Infuse or another external player.");
+      }
+    }, FRAME_STALL_DELAY_MS);
   };
 
+  if (playerDebug) {
+    const probe = document.createElement("video");
+    debugLog("browser codec capabilities",
+      "WebCodecs VideoDecoder=" + Boolean(window.VideoDecoder) +
+      ", HEVC MP4 canPlayType=" + (probe.canPlayType('video/mp4; codecs="hvc1"') || "no") +
+      ", HEVC QuickTime canPlayType=" + (probe.canPlayType('video/quicktime; codecs="hvc1"') || "no") +
+      ", secureContext=" + window.isSecureContext);
+  }
   player?.addEventListener("nativefallback", () => {
     debugLog("nativefallback");
     showToast("This browser handles the file natively; some tracks may be unavailable.");
@@ -146,12 +234,18 @@
     debugLog("player errordisplay", [detail.title, detail.message, "canRetry=" + Boolean(detail.canRetry), "canTrySoftware=" + Boolean(detail.canTrySoftware)].filter(Boolean).join("; "));
     if (detail.canRetry) return;
     playbackFailed = true;
-    revealFallback();
+    revealFallback((detail.title || "Playback error") + (detail.message ? ": " + detail.message : ". Try an external player."));
   });
   for (const eventName of ["loadstart", "loadedmetadata", "loadeddata", "canplay", "playing", "waiting", "stalled", "seeking", "seeked", "ended", "statechange"]) {
     player?.addEventListener(eventName, (event) => {
       const detail = eventName === "statechange" ? event.detail : "";
       debugLog("player " + eventName, detail && typeof detail === "object" ? JSON.stringify(detail) : detail);
+      if (eventName === "loadedmetadata" || eventName === "loadeddata" || eventName === "canplay" || eventName === "playing") watchRenderedFrames();
+      if (eventName === "waiting" || eventName === "stalled") startFrameStallWatch();
+      if (eventName === "playing" && stallTimer !== null) {
+        clearTimeout(stallTimer);
+        stallTimer = null;
+      }
     });
   }
   const moviScript = document.getElementById("moviPlayerScript");
@@ -159,8 +253,29 @@
   moviScript?.addEventListener("error", () => {
     debugLog("Movi module failed to load");
     playbackFailed = true;
-    revealFallback();
+    revealFallback("The browser could not load the playback engine. Try an external player.");
   });
+  if (player) {
+    fallbackTimer = setTimeout(() => {
+      if (!firstFrameRendered) {
+        playbackFailed = true;
+        debugLog("first-frame startup timeout", JSON.stringify(mediaSnapshot()));
+        revealFallback("The player did not render a video frame. This browser may not support this HEVC profile; open it in an external player.");
+      }
+    }, PLAYER_FALLBACK_DELAY_MS);
+    player.addEventListener("loadedmetadata", addTrackButtons);
+    const onPlayerReady = () => {
+      debugLog("custom element ready", "movi-player version=" + (player.version || "unknown"));
+      debugLog("decoder diagnostics", JSON.stringify(mediaSnapshot()));
+      addTrackButtons();
+      watchRenderedFrames();
+    };
+    if (customElements.get("movi-player")) onPlayerReady();
+    else customElements.whenDefined("movi-player").then(() => setTimeout(onPlayerReady, 0)).catch((error) => {
+      debugLog("custom element registration failed", error && error.message);
+      revealFallback("The playback component could not initialize. Try an external player.");
+    });
+  }
 
   // ── Track buttons ────────────────────────────────────────────────────────
   /**
