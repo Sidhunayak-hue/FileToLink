@@ -262,7 +262,7 @@ def test_matroska_probe_extracts_video_audio_and_subtitle_codec_ids():
     )
     tracks = _ebml_element(b"\x16\x54\xae\x6b", video + audio + subtitle)
     segment = _ebml_element(b"\x18\x53\x80\x67", tracks)
-    parsed = probe_matroska(b"\x1a\x45\xdf\xa3" + segment)
+    parsed = probe_matroska(_ebml_element(b"\x1a\x45\xdf\xa3", b"") + segment)
 
     assert parsed["container"] == "Matroska/WebM (EBML)"
     assert parsed["video"][0]["codec_id"] == "V_MPEGH/ISO/HEVC"
@@ -274,7 +274,7 @@ def test_matroska_probe_extracts_video_audio_and_subtitle_codec_ids():
 def test_matroska_probe_respects_prefix_limit_and_reports_missing_tracks():
     from Thunder.utils.media_probe import probe_matroska
 
-    parsed = probe_matroska(b"\x1a\x45\xdf\\xa3" + b"\x00" * 200, max_bytes=16)
+    parsed = probe_matroska(_ebml_element(b"\x1a\x45\xdf\xa3", b"") + b"\x00" * 200, max_bytes=16)
 
     assert parsed["probe_bytes"] == 16
     assert parsed["probe_limit_bytes"] == 16
