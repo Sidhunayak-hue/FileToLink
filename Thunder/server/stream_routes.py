@@ -113,7 +113,19 @@ async def integration_stream_link(request: web.Request):
         ) from e
 
 SECURE_HASH_LENGTH = 6
-MAX_CONCURRENT_PER_CLIENT = 8  # Per-client HTTP viewer cap; ByteStreamer separately caps GetFile RPCs.
+
+
+def _stream_limit_from_env(name: str, default: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        logger.warning("%s must be an integer; using %s", name, default)
+        return default
+    return max(1, value)
+
+
+# Per-client HTTP viewer cap; ByteStreamer independently caps active GetFile RPCs.
+MAX_CONCURRENT_PER_CLIENT = _stream_limit_from_env("MAX_CONCURRENT_STREAMS_PER_CLIENT", 8)
 OVERLOAD_RETRY_AFTER_SECONDS = 2
 RANGE_SPEC_REGEX = re.compile(r"^(?P<start>[0-9]*)-(?P<end>[0-9]*)$")
 PATTERN_HASH_FIRST = re.compile(
