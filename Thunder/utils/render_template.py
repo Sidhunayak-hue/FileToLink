@@ -112,7 +112,7 @@ async def render_media_page(
         repo_url=REPO_URL,
         logo_url=LOGO_URL,
         asset_version=ASSET_VERSION,
-        hls_url=hls_url or "",
+        hls_url=hls_url if kind == "video" else "",
         hls_url=hls_url or "",
     )
 
